@@ -16,8 +16,19 @@
 get_filename_component(@modName@_CMAKE_DIR "${CMAKE_CURRENT_LIST_FILE}" PATH)
 include(CMakeFindDependencyMacro)
 
+# ----- Settings ------------------------------------------------------------ #
+set(HQPBlock_USE_DAQP @HQPBlock_USE_DAQP@)
+set(DAQP_ROOT @DAQP_ROOT@)
+
 # ----- Requirements -------------------------------------------------------- #
 find_dependency(SMS++)
+
+# This is needed to find the custom modules we provide, and those of the core
+list(APPEND CMAKE_MODULE_PATH ${@modName@_CMAKE_DIR} ${SMSpp_CMAKE_DIR})
+
+if (HQPBlock_USE_DAQP)
+    find_dependency(DAQP)
+endif ()
 
 # ----- Import target ------------------------------------------------------- #
 if (NOT TARGET @modNamespace@::@modName@)

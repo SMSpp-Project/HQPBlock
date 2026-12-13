@@ -18,10 +18,10 @@
  *   the right-hand sides weighted, and the Objective of level 0;
  *
  * - reset_levels() and next_level(): the state of each level, the slacks
- *   fixed at their values at the current x (plus the tolerance on the
- *   inequalities), the rows relaxed and the coefficients of the Objective,
- *   also for an abstract representation generated after the levels have
- *   been reset, and the errors of next_level();
+ *   fixed at their values at the current x (times 1 + rel and plus the
+ *   tolerance on the inequalities), the rows relaxed and the coefficients
+ *   of the Objective, also for an abstract representation generated after
+ *   the levels have been reset, and the errors of next_level();
  *
  * - the Modification issued by set_b(), set_d(), set_A() (in and out of
  *   the pattern of a row, an entry set to 0), set_C(), set_we(), set_wi(),
@@ -129,6 +129,12 @@
  *   each level in the second compute() is the inverse of the value of its
  *   Objective at the solution of the first one;
  *
+ * - HQPDAQPSolver (daqp.txt), if DAQP is there: after a change of the
+ *   matrix of a level that makes an empty row nonzero, of an equality task
+ *   and of the hard inequality rows, also lazy and not in the model, the
+ *   values of the levels and x of a second compute() are those of a new
+ *   HQPDAQPSolver on a new HQPBlock with the changed data;
+ *
  * - with instance files as arguments, only HQPStageSolver on each of them,
  *   against the solution of each level that it carries.
  *
@@ -148,6 +154,7 @@
 #include <functional>
 #include <iostream>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -672,6 +679,8 @@ static void test_levels( void )
  // its rows enforced, and in the Objective
  CHECK( throws< std::invalid_argument >( [ & ]() {
   block.next_level( -1 ); } ) );
+ CHECK( throws< std::invalid_argument >( [ & ]() {
+  block.next_level( 0 , eModBlck , -1 ); } ) );
  block.next_level( 0.25 );
  CHECK( block.get_level() == 1 );
  const Vec v0 = { 3 , -2 };
@@ -682,9 +691,9 @@ static void test_levels( void )
  CHECK( level_is( block , 3 , true , true ) );
  CHECK( objective_agrees( block , { true , true , true , true } ) );
 
- // from 1 to 2: the tolerance is added to the w of level 1
- block.next_level( 0.25 );
- const Vec w1 = { 1.25 , 0.25 };
+ // from 1 to 2: the w of level 1 times 1 + rel, plus the tolerance
+ block.next_level( 0.25 , eModBlck , 0.5 );
+ const Vec w1 = { 1.75 , 0.25 };
  CHECK( level_is( block , 1 , true , false , nullptr , & w1 ) );
  CHECK( level_is( block , 2 , false , false ) );
 
@@ -725,6 +734,7 @@ struct ModCount {
  int added = 0;    // C05FunctionModVarsAddd, Variable added to a row
  int obj = 0;      // a change of the DQuadFunction of the Objective
  int other = 0;    // anything else
+ int data = 0;     // HQPBlockMod, physical, not in total()
 
  [[nodiscard]] int total( void ) const {
   return( rhs + relax + var + coeff + added + obj + other );
@@ -736,7 +746,9 @@ static ModCount count( FakeSolver * s , const DQuadFunction * f )
  ModCount c;
  auto & l = s->get_Modification_list();
  for( const auto & m : l ) {
-  if( std::dynamic_pointer_cast< RowConstraintMod >( m ) )
+  if( std::dynamic_pointer_cast< HQPBlockMod >( m ) )
+   ++c.data;
+  else if( std::dynamic_pointer_cast< RowConstraintMod >( m ) )
    ++c.rhs;
   else if( std::dynamic_pointer_cast< ConstraintMod >( m ) )
    ++c.relax;
@@ -3572,6 +3584,119 @@ static bool cuts_valid( const HQPBlock & block ,
  }
 
 /*--------------------------------------------------------------------------*/
+// the lazy linear hard inequality rows: none in the model at first, the
+// most violated one at each separation, none twice, all checked on the
+// data by is_feasible(), all removed when their data change
+
+static void test_lazy_rows( void )
+{
+ std::cout << "the lazy hard rows" << std::endl;
+ int e0 = errors;
+
+ // 2 x_0 <= 3 and x_1 <= 1, violated by 3 and 4 at ( 3 , 5 )
+ Data D = hard_data();
+ D.hC << 2 , 0 ,
+         0 , 1;
+ auto stcc = Configuration::deserialize( "static-lazy.txt" );
+ HQPBlock block;
+ load( block , D );
+ generate( block , stcc );
+ CHECK( block.has_lazy_hard() && block.get_hard_ineq().empty() &&
+        block.get_lazy_rows().empty() && ( block.get_hard_eq().size() == 1 ) );
+ CHECK( block.get_dynamic_constraint< FRowConstraint >( 2 ) ==
+        & block.get_lazy_rows() );
+ auto s = new FakeSolver();
+ block.register_Solver( s );
+ const auto f = objective( block );
+
+ // none at a point where they hold
+ set_point( block , Vec( { 1 , 0.5 } ) );
+ block.generate_dynamic_constraints();
+ CHECK( block.get_lazy_rows().empty() && ( count( s , f ).total() == 0 ) );
+
+ // the row of x_1 first, then that of x_0, then none
+ set_point( block , Vec( { 3 , 5 } ) );
+ CHECK( ( ! block.is_feasible( false ) ) && ( ! block.is_feasible( true ) ) );
+ // violated rows out of the model: the separation is not over
+ CHECK( ! block.cut_rows_hold() );
+ for( Index h : { 1 , 0 } ) {
+  block.generate_dynamic_constraints();
+  const ModCount c = count( s , f );
+  CHECK( ( c.other == 1 ) && ( c.total() == 1 ) );
+  const auto & row = block.get_lazy_rows().back();
+  Vec a( 2 );
+  for( Index j = 0 ; j < 2 ; ++j )
+   a[ j ] = D.hC( h , j );
+  CHECK( ( cut_coefficients( block , row ) == a ) &&
+         ( row.get_rhs() == D.hd[ h ] ) &&
+         ( row.get_lhs() == -Inf< double >() ) );
+  }
+ block.generate_dynamic_constraints();
+ CHECK( ( block.get_lazy_rows().size() == 2 ) &&
+        ( count( s , f ).total() == 0 ) );
+ // both in the model: whether x satisfies them is up to the inner Solver
+ CHECK( block.cut_rows_hold() );
+ std::cout << " the most violated first, none twice"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ // a change of d removes them all, the next separation adds the violated
+ e0 = errors;
+ block.set_hard_d( { 3 , 10 } );
+ CHECK( block.get_lazy_rows().empty() && ( count( s , f ).other == 1 ) );
+ block.generate_dynamic_constraints();
+ CHECK( block.get_lazy_rows().size() == 1 );
+ count( s , f );
+ set_point( block , Vec( { 1 , 0.5 } ) );
+ CHECK( block.is_feasible( false ) && block.is_feasible( true ) );
+ std::cout << " the rows removed by a change of the data"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ // the rows with a single nonzero as bounds: x_0 <= 1.5 and x_1 <= 1,
+ // never separated, which follow the data
+ e0 = errors;
+ {
+  auto bcc = Configuration::deserialize( "static-bounds.txt" );
+  HQPBlock bb;
+  load( bb , D );
+  generate( bb , bcc );
+  const auto & bx = bb.get_hard_bounds();
+  CHECK( ( bx.size() == 2 ) &&
+         ( bb.get_static_constraint_v< BoxConstraint >( "hard_bounds" ) ==
+           & bx ) );
+  if( bx.size() == 2 )
+   CHECK( ( bx[ 0 ].get_lhs() == -Inf< double >() ) &&
+          ( bx[ 0 ].get_rhs() == 1.5 ) &&
+          ( bx[ 1 ].get_lhs() == -Inf< double >() ) &&
+          ( bx[ 1 ].get_rhs() == 1 ) );
+  auto sb = new FakeSolver();
+  bb.register_Solver( sb );
+  const auto fb = objective( bb );
+  set_point( bb , Vec( { 3 , 5 } ) );
+  CHECK( ! bb.is_feasible( true ) );
+  bb.generate_dynamic_constraints();
+  CHECK( bb.get_lazy_rows().empty() && ( count( sb , fb ).total() == 0 ) );
+  bb.set_hard_d( { 4 , 1 } );
+  CHECK( ( count( sb , fb ).total() == 1 ) && ( bx[ 0 ].get_rhs() == 2 ) );
+  bb.unregister_Solver( sb );
+  delete sb;
+  delete bcc;
+
+  auto acc = Configuration::deserialize( "static-bounds-alone.txt" );
+  HQPBlock ab;
+  load( ab , D );
+  CHECK( throws< std::invalid_argument >( [ & ]() {
+   generate( ab , acc ); } ) );
+  delete acc;
+  }
+ std::cout << " the rows with a single nonzero as bounds"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ block.unregister_Solver( s );
+ delete s;
+ delete stcc;
+ }
+
+/*--------------------------------------------------------------------------*/
 // the setters of the linear terms and of the shifts of the nonlinear hard
 // rows, on their FRowConstraint and on their cuts
 
@@ -3847,6 +3972,507 @@ static void test_level_scale( void )
  }
 
 /*--------------------------------------------------------------------------*/
+// the HQPDAQPSolver of daqp.txt attached to block (nullptr if none)
+
+static HQPSolver * attach_daqp( HQPBlock & block )
+{
+ auto c = Configuration::deserialize( "daqp.txt" );
+ auto bsc = dynamic_cast< BlockSolverConfig * >( c );
+ CHECK( bsc );
+ if( bsc )
+  bsc->apply( & block );
+ delete c;
+ for( auto x : block.get_registered_solvers() )
+  if( x->classname() == "HQPDAQPSolver" )
+   return( dynamic_cast< HQPSolver * >( x ) );
+ return( nullptr );
+ }
+
+/*--------------------------------------------------------------------------*/
+// true if s, after a compute(), has the values of the levels and the x of
+// a new HQPDAQPSolver on a new HQPBlock out of D (generated with stcc)
+
+static bool daqp_agrees( HQPSolver * s , const Data & D ,
+                         Configuration * stcc = nullptr )
+{
+ HQPBlock block;
+ load( block , D );
+ generate( block , stcc );
+ auto f = attach_daqp( block );
+ bool ok = f && ( f->compute() == Solver::kOK ) &&
+           ( s->compute() == Solver::kOK ) &&
+           ( f->get_num_solved_levels() == s->get_num_solved_levels() );
+ for( Index p = 0 ; ok && ( p < f->get_num_solved_levels() ) ; ++p ) {
+  const double v = f->get_level_value( p );
+  ok = std::abs( s->get_level_value( p ) - v ) <=
+       1e-8 * std::max( 1.0 , std::abs( v ) );
+  }
+ if( ok ) {
+  const Index P = f->get_num_solved_levels() - 1;
+  const auto & x = f->get_level_x( P );
+  const auto & y = s->get_level_x( P );
+  for( Index j = 0 ; ok && ( j < x.size() ) ; ++j )
+   ok = std::abs( x[ j ] - y[ j ] ) <= 1e-6;
+  }
+ block.unregister_Solvers( true );
+ return( ok );
+ }
+
+/*--------------------------------------------------------------------------*/
+// HQPDAQPSolver (daqp.txt) after changes of the data, against a new one on
+// the changed data: on the edge hierarchy, the empty inequality row of level
+// 1 made nonzero and then empty again, and the empty row of the equality
+// task of level 0 made nonzero; on the small hierarchy with the hard rows,
+// the matrix of the hard inequality rows, also when they are lazy and none
+// is in the model yet, i.e., when only the HQPBlockMod tells the change
+
+static void test_daqp( void )
+{
+ std::cout << "HQPDAQPSolver after changes of the data" << std::endl;
+ if( ! Solver::has_Solver( "HQPDAQPSolver" ) ) {
+  std::cout << " -> skipped, no DAQP" << std::endl;
+  return;
+  }
+ const int e0 = errors;
+
+ {
+  Data D = edge_data();
+  HQPBlock block;
+  load( block , D );
+  generate( block );
+  auto s = attach_daqp( block );
+  CHECK( s );
+  if( s ) {
+   CHECK( daqp_agrees( s , D ) );
+   D.C[ 1 ]( 0 , 0 ) = 1;
+   block.set_C( 1 , sparse( D.C[ 1 ] ) );
+   CHECK( daqp_agrees( s , D ) );
+   D.A[ 0 ]( 1 , 1 ) = 1;
+   D.A[ 0 ]( 1 , 2 ) = 1;
+   block.set_A( 0 , sparse( D.A[ 0 ] ) );
+   CHECK( daqp_agrees( s , D ) );
+   D.C[ 1 ]( 0 , 0 ) = 0;
+   block.set_C( 1 , sparse( D.C[ 1 ] ) );
+   CHECK( daqp_agrees( s , D ) );
+   }
+  block.unregister_Solvers( true );
+  }
+
+ // x_1 <= 1 / 4 binding, x_0 - x_1 = 1 / 2 a hard equality
+ Mat C( 2 , 2 );
+ C << 2 , 0 ,
+      0 , 4;
+ for( int lazy = 0 ; lazy < 2 ; ++lazy ) {
+  Data D = hard_data();
+  auto stcc = lazy ? Configuration::deserialize( "static-lazy.txt" ) :
+                     nullptr;
+  HQPBlock block;
+  load( block , D );
+  generate( block , stcc );
+  auto s = attach_daqp( block );
+  CHECK( s );
+  if( s ) {
+   CHECK( daqp_agrees( s , D , stcc ) );
+   CHECK( ( ! lazy ) || block.get_lazy_rows().empty() );
+   D.hC = C;
+   block.set_hard_C( sparse( C ) );
+   CHECK( daqp_agrees( s , D , stcc ) );
+   }
+  block.unregister_Solvers( true );
+  delete stcc;
+  }
+
+ std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
+// the values of the auxiliary columns of the lifted rows of block at x
+// that make each term hold with equality, t = || z ||_p for a p-norm row
+
+static Vec exact_aux( const HQPBlock & block , const Vec & x )
+{
+ Vec a( block.get_lift_vars().size() , 0 );
+ const auto & h = block.get_hard_rows();
+ const auto zk = []( const HQPBlock::SparseMatrix & M , const Vec & b ,
+                     Index k , const Vec & x ) {
+  double z = b[ k ];
+  for( HQPBlock::SparseMatrix::InnerIterator it( M , k ) ; it ; ++it )
+   z += it.value() * x[ it.col() ];
+  return( z );
+  };
+ for( Index i = 0 ; i < h.eq.size() ; ++i )
+  if( block.is_lifted( HQPBlock::kQuadRow , i ) ) {
+   Index t = block.get_lift_first( HQPBlock::kQuadRow , i );
+   for( Index j = 0 ; j < Index( h.Q[ i ].rows() ) ; ++j )
+    if( h.Q[ i ].coeff( j , j ) != 0 )
+     a[ t++ ] = h.Q[ i ].coeff( j , j ) * x[ j ] * x[ j ] / 2;
+   }
+ for( Index i = 0 ; i < h.se.size() ; ++i )
+  if( block.is_lifted( HQPBlock::kSumExpRow , i ) ) {
+   const Index f = block.get_lift_first( HQPBlock::kSumExpRow , i );
+   for( Index k = 0 ; k < Index( h.SE[ i ].rows() ) ; ++k )
+    a[ f + k ] = h.SEc[ i ][ k ] * std::exp( zk( h.SE[ i ] , h.SEb[ i ] , k ,
+                                                 x ) );
+   }
+ for( Index i = 0 ; i < h.pn.size() ; ++i )
+  if( block.is_lifted( HQPBlock::kPNormRow , i ) ) {
+   const Index f = block.get_lift_first( HQPBlock::kPNormRow , i );
+   const Index m = h.PN[ i ].rows();
+   const double p = h.PNp[ i ];
+   double t = 0;
+   for( Index k = 0 ; k < m ; ++k )
+    t += std::pow( std::abs( zk( h.PN[ i ] , h.PNb[ i ] , k , x ) ) , p );
+   t = std::pow( t , 1 / p );
+   a[ f + m ] = t;
+   for( Index k = 0 ; ( t > 0 ) && ( k < m ) ; ++k ) {
+    const double z = std::abs( zk( h.PN[ i ] , h.PNb[ i ] , k , x ) );
+    a[ f + k ] = z * std::pow( z / t , p - 1 );
+    }
+   }
+ return( a );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the activity minus the right-hand side of the row c of block at x and at
+// the auxiliary columns a; in *aux (if not nullptr) whether it has one
+
+static double lift_slack( const HQPBlock & block , const FRowConstraint & c ,
+                          const Vec & x , const Vec & a ,
+                          bool * aux = nullptr )
+{
+ const auto lf = static_cast< const LinearFunction * >( c.get_function() );
+ const auto * bx = block.get_x().data();
+ const auto * ba = block.get_lift_vars().data();
+ double v = - c.get_rhs();
+ if( aux )
+  *aux = false;
+ for( const auto & [ var , cf ] : lf->get_v_var() ) {
+  const auto p = static_cast< const ColVariable * >( var );
+  if( ( ! std::less<>()( p , bx ) ) && std::less<>()( p , bx + x.size() ) )
+   v += cf * x[ p - bx ];
+  else {
+   v += cf * a[ p - ba ];
+   if( aux )
+    *aux = true;
+   }
+  }
+ return( v );
+ }
+
+/*--------------------------------------------------------------------------*/
+// writes a in the auxiliary columns of block
+
+static void set_aux( HQPBlock & block , const Vec & a )
+{
+ auto & ba = const_cast< std::vector< ColVariable > & >(
+                                                    block.get_lift_vars() );
+ for( Index j = 0 ; j < a.size() ; ++j )
+  ba[ j ].set_value( a[ j ] );
+ }
+
+/*--------------------------------------------------------------------------*/
+// true if every cut of block with an auxiliary column (a cut of a term)
+// holds at each point of a grid with the exact auxiliary columns, and
+// every other one where its row holds
+
+static bool lifted_cuts_valid( const HQPBlock & block )
+{
+ for( int a = -30 ; a <= 30 ; a += 3 )
+  for( int b = -30 ; b <= 30 ; b += 3 ) {
+   const Vec x( { a / 10.0 , b / 10.0 } );
+   const Vec ax = exact_aux( block , x );
+   for( const auto & c : block.get_cut_rows() ) {
+    bool aux;
+    const double s = lift_slack( block , c , x , ax , & aux );
+    if( aux && ( s > 1e-9 * ( 1 + std::abs( c.get_rhs() ) ) ) )
+     return( false );
+    }
+   }
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the inner Solver of cut-stop.txt: each level is solved at point
+
+class PointSolver : public Solver
+{
+ public:
+
+ int compute( bool changedvars = true ) override { return( kOK ); }
+
+ void get_var_solution( Configuration * solc = nullptr ) override {
+  static_cast< HQPBlock * >( get_Block() )->set_x_values( point );
+  }
+
+ static Vec point;
+
+ SMSpp_insert_in_factory_h;
+ };
+
+Vec PointSolver::point;
+
+SMSpp_insert_in_factory_cpp_0( PointSolver );
+
+/*--------------------------------------------------------------------------*/
+
+static void test_lifted_cuts( void )
+{
+ std::cout << "the lifted rows, the initial cuts, the ageing" << std::endl;
+ int e0 = errors;
+ const Data D = cut_data();
+ const Vec x0( { 0 , 0 } ) , xv( { 3 , 2 } );
+ auto stcc = Configuration::deserialize( "static-cuts.txt" );
+ auto stvv = Configuration::deserialize( "static-lift.txt" );
+ auto all = Configuration::deserialize( "dynamic-all.txt" );
+
+ // the columns and the rows: the quadratic row 1 (diagonal, one term),
+ // the sum-exp rows (2 + 1 terms), the p-norm rows (3 + 1 + 2 terms and
+ // their t); the quadratic row 0 is not diagonal, and stays in x
+ HQPBlock lb;
+ load( lb , D );
+ lb.generate_abstract_variables( stvv );
+ lb.generate_abstract_constraints( stcc );
+ lb.generate_objective();
+ CHECK( ( lb.get_lift_vars().size() == 13 ) &&
+        ( lb.get_lift_rows().size() == 9 ) );
+ CHECK( ( ! lb.is_lifted( HQPBlock::kQuadRow , 0 ) ) &&
+        lb.is_lifted( HQPBlock::kQuadRow , 1 ) &&
+        lb.is_lifted( HQPBlock::kSumExpRow , 1 ) &&
+        lb.is_lifted( HQPBlock::kPNormRow , 2 ) );
+ CHECK( lb.get_lift_terms( HQPBlock::kPNormRow , 0 ) == 3 );
+
+ // with the exact auxiliary columns, the linear rows are the rows of the
+ // data: they hold at x0, those of the violated rows do not at xv
+ for( int h = 0 ; h < 2 ; ++h ) {
+  const Vec & x = h ? xv : x0;
+  const Vec a = exact_aux( lb , x );
+  Index nv = 0;
+  for( const auto & r : lb.get_lift_rows() )
+   if( lift_slack( lb , r , x , a ) > 1e-9 )
+    ++nv;
+  CHECK( nv == ( h ? 5 : 0 ) );
+  }
+ std::cout << " the columns and the rows of the lifted formulation"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ // at xv, the auxiliary columns at 0 but t = || z ||_p: each violated
+ // lifted row gets the cuts of all its violated terms, each separates the
+ // point, holds wherever its term does and is tight at the exact columns;
+ // the quadratic row 0 gets its cut in x
+ e0 = errors;
+ set_point( lb , xv );
+ Vec az( lb.get_lift_vars().size() , 0 );
+ {
+  const Vec ae = exact_aux( lb , xv );
+  for( Index i = 0 ; i < D.hpn.size() ; ++i ) {
+   const Index t = lb.get_lift_first( HQPBlock::kPNormRow , i ) +
+                   lb.get_lift_terms( HQPBlock::kPNormRow , i );
+   az[ t ] = ae[ t ];
+   }
+  }
+ set_aux( lb , az );
+ CHECK( ! lb.cut_rows_hold() );
+ lb.generate_dynamic_constraints( all );
+ Index nt = 0;
+ for( const auto & c : lb.get_cut_rows() ) {
+  bool aux;
+  CHECK( lift_slack( lb , c , xv , az , & aux ) > 1e-6 );
+  nt += aux;
+  }
+ CHECK( ( nt >= 5 ) && ( nt + 1 == lb.get_cut_rows().size() ) );
+ CHECK( lifted_cuts_valid( lb ) );
+ {
+  const Vec ae = exact_aux( lb , xv );
+  Index tight = 0;
+  for( const auto & c : lb.get_cut_rows() ) {
+   bool aux;
+   if( std::abs( lift_slack( lb , c , xv , ae , & aux ) ) <= 1e-9 * ( 1 +
+       std::abs( c.get_rhs() ) ) )
+    tight += aux;
+   }
+  CHECK( tight == nt );
+  }
+ // nothing twice
+ const Index nc = lb.get_cut_rows().size();
+ lb.generate_dynamic_constraints( all );
+ CHECK( lb.get_cut_rows().size() == nc );
+ // xv violates the rows, but the last separation was there and all its
+ // cuts are in: the rule of the separation, no failure
+ CHECK( lb.cut_rows_hold( all ) );
+ set_point( lb , x0 );
+ CHECK( lb.cut_rows_hold() );
+ std::cout << " the cuts of the terms" << ( errors == e0 ? " -> OK" :
+                                             " -> KO" ) << std::endl;
+
+ // the cuts of the terms survive the changes of the data: u and l change
+ // the linear rows only, b shifts them, and they stay valid
+ e0 = errors;
+ {
+  auto s = new FakeSolver();
+  lb.register_Solver( s );
+  lb.set_hard_se( { 11 , 3 } );
+  lb.set_hard_PNb( { { 0.2 , 1 , -1 } , { 0.5 } , { 0.1 , 0 } } );
+  lb.set_hard_SEb( { { 0.3 , -0.7 } , { 0.2 } } );
+  CHECK( lb.get_cut_rows().size() == nc );
+  CHECK( lifted_cuts_valid( lb ) );
+  const auto & lr = lb.get_lift_rows();
+  CHECK( lr[ 1 ].get_rhs() == 11 );
+  lb.unregister_Solver( s );
+  delete s;
+  }
+ std::cout << " the cuts of the terms after the changes of the data"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ // the initial cuts, in x (2 for the quadratic row 1, 6 + 2 + 8 for the
+ // p-norm rows) and of the terms (2 for each, 1 for the sum-exp row with
+ // one term): they hold where their rows do, x0 needs no more
+ e0 = errors;
+ auto stin = Configuration::deserialize( "static-init.txt" );
+ for( int lift = 0 ; lift < 2 ; ++lift ) {
+  HQPBlock ib;
+  load( ib , D );
+  ib.generate_abstract_variables( lift ? stvv : nullptr );
+  ib.generate_abstract_constraints( stin );
+  ib.generate_objective();
+  CHECK( ib.get_cut_rows().size() == ( lift ? 19 : 18 ) );
+  if( lift )
+   CHECK( lifted_cuts_valid( ib ) );
+  else {
+   // where all the rows hold, so do the cuts
+   bool valid = true;
+   for( int a = -30 ; a <= 30 ; ++a )
+    for( int b = -30 ; b <= 30 ; ++b ) {
+     const Vec x( { a / 10.0 , b / 10.0 } );
+     bool hold = true;
+     for( Index i = 0 ; i < D.heq.size() ; ++i )
+      hold &= ( ib.hard_row_value( HQPBlock::kQuadRow , i , x ) <=
+                D.heq[ i ] );
+     for( Index i = 0 ; i < D.hpn.size() ; ++i )
+      hold &= ( ib.hard_row_value( HQPBlock::kPNormRow , i , x ) <=
+                D.hpn[ i ] );
+     for( const auto & c : ib.get_cut_rows() )
+      if( hold && ( cut_slack( ib , c , x ) > 1e-9 ) )
+       valid = false;
+     }
+   CHECK( valid );
+   }
+  set_point( ib , x0 );
+  set_aux( ib , exact_aux( ib , x0 ) );
+  ib.generate_dynamic_constraints( all );
+  CHECK( ib.get_cut_rows().size() == ( lift ? 19 : 18 ) );
+  }
+ std::cout << " the initial cuts" << ( errors == e0 ? " -> OK" : " -> KO" )
+           << std::endl;
+
+ // two cuts at each call, at the boundary point and at the point
+ e0 = errors;
+ {
+  auto both = Configuration::deserialize( "dynamic-both.txt" );
+  HQPBlock bb;
+  load( bb , D );
+  generate( bb , stcc );
+  set_point( bb , x0 );
+  bb.generate_dynamic_constraints( both );
+  set_point( bb , xv );
+  bb.generate_dynamic_constraints( both );
+  CHECK( bb.get_cut_rows().size() == 2 * violated.size() );
+  for( const auto & c : bb.get_cut_rows() )
+   CHECK( ( cut_slack( bb , c , xv ) > 1e-3 ) &&
+          ( cut_slack( bb , c , x0 ) <= 0 ) );
+  delete both;
+  }
+ std::cout << " two cuts of a row at a call"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ // the ageing: the cuts at xv are inactive at x0 (age 1, but no cut comes
+ // there) and those inactive at xw go when the cuts of xw come, but the
+ // initial ones
+ e0 = errors;
+ {
+  auto age = Configuration::deserialize( "dynamic-age.txt" );
+  HQPBlock ab;
+  load( ab , D );
+  generate( ab , stcc );
+  set_point( ab , xv );
+  ab.generate_dynamic_constraints( age );
+  const Index n1 = ab.get_cut_rows().size();
+  CHECK( n1 == violated.size() );
+  set_point( ab , x0 );
+  ab.generate_dynamic_constraints( age );
+  CHECK( ab.get_cut_rows().size() == n1 );
+  const Vec xw( { -3 , -2 } );
+  std::set< const FRowConstraint * > gone;
+  for( const auto & c : ab.get_cut_rows() )
+   if( cut_slack( ab , c , xw ) < -1e-9 * ( 1 + std::abs( c.get_rhs() ) ) )
+    gone.insert( & c );
+  set_point( ab , xw );
+  ab.generate_dynamic_constraints( age );
+  CHECK( ! gone.empty() );
+  for( const auto & c : ab.get_cut_rows() )
+   CHECK( ! gone.count( & c ) );
+  CHECK( ab.get_cut_rows().size() > n1 - gone.size() );
+
+  HQPBlock ai;
+  load( ai , D );
+  generate( ai , stin );
+  std::set< const FRowConstraint * > init;
+  for( const auto & c : ai.get_cut_rows() )
+   init.insert( & c );
+  set_point( ai , xv );
+  ai.generate_dynamic_constraints( age );
+  set_point( ai , x0 );
+  ai.generate_dynamic_constraints( age );
+  set_point( ai , xw );
+  ai.generate_dynamic_constraints( age );
+  Index kept = 0;
+  for( const auto & c : ai.get_cut_rows() )
+   kept += init.count( & c );
+  CHECK( ( kept == init.size() ) && ( ai.get_cut_rows().size() > kept ) );
+  delete age;
+  }
+ std::cout << " the ageing of the cuts" << ( errors == e0 ? " -> OK" :
+                                              " -> KO" ) << std::endl;
+
+ // HQPSolver: a level at a point where the cuts have not converged is
+ // solved with kStopIter, at one where they hold with kOK
+ e0 = errors;
+ {
+  HQPBlock sb;
+  load( sb , D );
+  generate( sb , stcc );
+  auto c = Configuration::deserialize( "cut-stop.txt" );
+  auto bsc = dynamic_cast< BlockSolverConfig * >( c );
+  CHECK( bsc );
+  if( bsc ) {
+   bsc->apply( &sb );
+   HQPSolver * s = nullptr;
+   for( auto x : sb.get_registered_solvers() )
+    if( ( s = dynamic_cast< HQPSolver * >( x ) ) )
+     break;
+   CHECK( s );
+   if( s ) {
+    PointSolver::point = xv;
+    CHECK( s->compute() == Solver::kStopIter );
+    CHECK( s->get_num_solved_levels() == sb.get_num_levels() );
+    for( auto st : s->get_level_status() )
+     CHECK( st == Solver::kStopIter );
+    PointSolver::point = x0;
+    CHECK( s->compute() == Solver::kOK );
+    }
+   sb.unregister_Solvers( true );
+   }
+  delete c;
+  }
+ std::cout << " HQPSolver on cuts that have not converged"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ delete stin;
+ delete all;
+ delete stvv;
+ delete stcc;
+ }
+
+/*--------------------------------------------------------------------------*/
 
 int main( int argc , char ** argv )
 {
@@ -3870,6 +4496,8 @@ int main( int argc , char ** argv )
  test_quad_rows();
  test_conic_rows();
  test_cut_rows();
+ test_lifted_cuts();
+ test_lazy_rows();
  test_hard_setters();
  test_reg_weights();
  test_refix();
@@ -3880,6 +4508,7 @@ int main( int argc , char ** argv )
  test_recursion();
  test_stage_solver();
  test_level_scale();
+ test_daqp();
 
  std::cout << ( errors ? "HQPBlock: FAILED" : "HQPBlock: all tests passed" )
            << std::endl;

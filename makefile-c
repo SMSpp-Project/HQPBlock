@@ -37,6 +37,9 @@
 SMS++SDR = $(HQPBkSDR)/../SMS++
 include $(SMS++SDR)/lib/makefile-c
 
+# include makefile for libDAQP, for HQPDAQPSolver if DAQP is installed
+include $(HQPBkSDR)/../extlib/makefile-libDAQP
+
 # include the makefile requiring all external modules in input
 include $(HQPBkSDR)/makefile
 
@@ -49,6 +52,12 @@ HQPBkINC := $(HQPBkINC) $(SMS++INC)
 
 # external libraries for HQPBlock
 HQPBkLIB = $(SMS++LIB)
+
+# append DAQP flags only when it is installed
+ifneq ($(HQPBkDAQP),)
+    HQPBkINC := $(HQPBkINC) $(libDAQPINC)
+    HQPBkLIB := $(HQPBkLIB) $(libDAQPLIB)
+endif
 
 # the objects as the shared libraries of the module and of those whose
 # objects it takes [see SMS++/lib/makefile-shared]

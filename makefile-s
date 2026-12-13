@@ -37,6 +37,9 @@
 # *H   is the list of all include files
 # *INC is the -I< include directories >
 
+# include makefile for libDAQP, for HQPDAQPSolver if DAQP is installed
+include $(HQPBkSDR)/../extlib/makefile-libDAQP
+
 # include the makefile requiring all external modules in input
 include $(HQPBkSDR)/makefile
 
@@ -49,5 +52,11 @@ HQPBkINC := $(HQPBkINC)
 
 # external libraries for HQPBlock
 HQPBkLIB =
+
+# append DAQP flags only when it is installed
+ifneq ($(HQPBkDAQP),)
+    HQPBkINC := $(HQPBkINC) $(libDAQPINC)
+    HQPBkLIB := $(HQPBkLIB) $(libDAQPLIB)
+endif
 
 ############################ End of makefile #################################

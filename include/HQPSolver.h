@@ -71,8 +71,12 @@ namespace SMSpp_di_unipi_it
  * are created through the Solver factory out of the same BlockSolverConfig,
  * whose filename is the string parameter strInnerBSC [see set_par()], the
  * first of its Solver that is in the factory being used, together with its
- * ComputeConfig. That of level 0 is created as soon as both the Block and
- * the BlockSolverConfig are there, that of level p > 0 the first time
+ * ComputeConfig, unless vintLevelBSCfg gives level p a BlockSolverConfig
+ * of its own out of vstrInnerCfg [see set_par( std::vector< int > )],
+ * e.g., to have a dense active-set Solver on the small levels and another
+ * one on a large level, or HQPStageSolver on the levels where it applies.
+ * That of level 0 is created as soon as both the Block and its
+ * BlockSolverConfig are there, that of level p > 0 the first time
  * compute() reaches level p, and it then loads the HQPBlock as it is.
  *
  * The inner Solvers are attached to the HQPBlock with set_Block() but not
@@ -99,8 +103,11 @@ namespace SMSpp_di_unipi_it
  * close problems at the same level, while two levels of the same step have
  * different objectives and slacks fixed, but the solution of a level is
  * feasible for the next one, from which a single inner Solver for all the
- * levels (intOneInner) starts; the iterations of all the inner
- * Solvers in the last compute() are given by get_elapsed_iterations().
+ * levels (intOneInner) starts (with vintLevelBSCfg, from its solution of
+ * the last level it has solved, which need not be feasible if another
+ * inner Solver has solved the levels in between); the iterations of all
+ * the inner Solvers in the last compute() are given by
+ * get_elapsed_iterations().
  *
  * With intProxCenter == 1 the center of the regularization of the HQPBlock
  * is \f$ c_0 = 0 \f$ at level 0 and \f$ c_p = x^*_{p-1} \f$, the solution
@@ -148,6 +155,7 @@ class HQPSolver : public Solver
  /// public enum for the double parameters of HQPSolver
  enum dbl_par_type_HQPS {
   dblSlackTol = dblLastAlgPar ,  ///< tolerance on the fixed w
+  dblSlackRelTol ,               ///< relative tolerance on the fixed w
   dblLastHQPSPar  ///< first allowed double parameter for derived classes
   };
 
@@ -157,11 +165,34 @@ class HQPSolver : public Solver
   strLastHQPSPar  ///< first allowed string parameter for derived classes
   };
 
+ /// public enum for the vector-of-int parameters of HQPSolver
+ enum vint_par_type_HQPS {
+  vintLevelBSCfg = vintLastAlgPar ,
+  ///< parameter for associating levels to BlockSolverConfig
+  /**< The vector vintLevelBSCfg, if nonempty, maps the BlockSolverConfig
+   * constructed with the filenames out of the parameter vstrInnerCfg [see]
+   * into the levels of the hierarchy; see set_par( std::vector< int > )
+   * for details. */
+
+  vintLastHQPSPar  ///< first allowed vector-of-int parameter for derived
+                   ///< classes
+  };
+
+ /// public enum for the vector-of-string parameters of HQPSolver
+ enum vstr_par_type_HQPS {
+  vstrInnerCfg = vstrLastAlgPar ,
+  ///< parameter for "the cache of Configurations"
+
+  vstrLastHQPSPar  ///< first allowed vector-of-string parameter for
+                   ///< derived classes
+  };
+
 /*---------------------- CONSTRUCTOR AND DESTRUCTOR ------------------------*/
  /// constructor: the HQPSolver has no Block and no inner Solver
 
  HQPSolver( void ) : Solver() , f_bsc( nullptr ) , f_prox( 0 ) ,
   f_relax( 1 ) , f_scale( 0 ) , f_one( 0 ) , f_verb( 0 ) , f_tol( 0 ) ,
+  f_rel( 0 ) ,
   f_status( kUnEval ) ,
   f_iter( 0 ) {}
 
@@ -209,7 +240,12 @@ class HQPSolver : public Solver
   *   which is feasible for it since the slacks of that level are fixed at
   *   their values there; if 0, each level has an inner Solver of its own,
   *   which starts from its solution of the same level in the previous
-  *   compute(). */
+  *   compute(). With vintLevelBSCfg [see set_par( std::vector< int > )],
+  *   1 means one inner Solver for each BlockSolverConfig, that of the
+  *   first level which has it, solving all the levels which have it, each
+  *   one starting from its solution of the last level it has solved, which
+  *   need not be feasible if another inner Solver has solved the levels in
+  *   between. */
 
  void set_par( idx_type par , int value ) override;
 
@@ -218,7 +254,17 @@ class HQPSolver : public Solver
  /** Sets the double parameters specific of HQPSolver:
   *
   * - dblSlackTol [0]: the tolerance \f$ \tau \geq 0 \f$ added to the
-  *   slacks \f$ w_p \f$ when they are fixed [see HQPBlock::next_level()]. */
+  *   slacks \f$ w_p \f$ when they are fixed [see HQPBlock::next_level()];
+  *
+  * - dblSlackRelTol [0]: the relative tolerance \f$ \delta \geq 0 \f$
+  *   by which the slacks \f$ w_p \f$ are multiplied, as \f$ 1 + \delta
+  *   \f$, when they are fixed [see HQPBlock::next_level()], so that a
+  *   level keeps the higher ones within a fraction \f$ \delta \f$ of their
+  *   excess over the right-hand side, whatever their scale (e.g., 0.03, as
+  *   the relaxation of 3% of the objectives already optimised in the
+  *   lexicographic planning of radiotherapy). With \f$ \delta = \tau = 0
+  *   \f$ the problem of the next level has no interior, which an interior
+  *   point inner Solver may not cope with. */
 
  void set_par( idx_type par , double value ) override;
 
@@ -231,6 +277,44 @@ class HQPSolver : public Solver
   *   is (re)created as soon as both it and the Block are there. */
 
  void set_par( idx_type par , std::string && value ) override;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// sets the vector-of-int parameters of HQPSolver
+ /** Sets the vector-of-int parameters specific of HQPSolver:
+  *
+  * - vintLevelBSCfg [empty]: if non-empty(), this maps the
+  *   BlockSolverConfig created according to vstrInnerCfg [see] into the
+  *   levels of the hierarchy: vintLevelBSCfg[ p ] = k means that the inner
+  *   Solver of level p is the first Solver in the factory of the
+  *   BlockSolverConfig created using the k-th position in vstrInnerCfg,
+  *   with its ComputeConfig. If k is not a valid position into
+  *   vstrInnerCfg (it is negative or >= vstrInnerCfg.size()), or the
+  *   corresponding Configuration is not a BlockSolverConfig, then the inner
+  *   Solver of level p is that of strInnerBSC. The levels p >=
+  *   vintLevelBSCfg.size() have the inner Solver of strInnerBSC, and the
+  *   entries beyond the number of levels are ignored. If the value differs
+  *   from the current one, the inner Solvers are dropped, and created anew
+  *   as for strInnerBSC [see set_par( std::string )]; otherwise nothing
+  *   happens, and each inner Solver keeps its state. */
+
+ void set_par( idx_type par , std::vector< int > && value ) override;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// sets the vector-of-string parameters of HQPSolver
+ /** Sets the vector-of-string parameters specific of HQPSolver:
+  *
+  * - vstrInnerCfg [empty]: if non-empty(), this has to contain a vector of
+  *   filenames out of which a vector of Configuration is created; this is a
+  *   "cache" of Configurations, whose BlockSolverConfig are given to the
+  *   levels by vintLevelBSCfg [see set_par( std::vector< int > )]. A
+  *   filename out of which no Configuration can be created makes it throw
+  *   std::invalid_argument, as strInnerBSC does. If the value differs from
+  *   the current one, the inner Solvers are dropped, and created anew as
+  *   for strInnerBSC [see set_par( std::string )]; otherwise nothing
+  *   happens, and each inner Solver keeps its state. */
+
+ void set_par( idx_type par , std::vector< std::string > && value )
+  override;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// receives a Modification of the HQPBlock and passes it to the inner ones
@@ -249,7 +333,8 @@ class HQPSolver : public Solver
    return;
    }
   for( auto s : v_inner )
-   s->add_Modification( mod );
+   if( s )
+    s->add_Modification( mod );
   }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
@@ -273,7 +358,12 @@ class HQPSolver : public Solver
   * Solver if all the levels have been solved but some not with kOK, and
   * otherwise the status of the level where the process stopped (kError if
   * there is no HQPBlock or no inner Solver), the solutions of the levels
-  * before that one being available. An exception thrown by an inner
+  * before that one being available. A level solved with kOK whose solution
+  * violates a nonlinear hard row imposed by cuts, or a lazy linear hard
+  * row out of the model, beyond the tolerance of the separation [see
+  * HQPBlock::cut_rows_hold()], e.g., because the loop of
+  * solves of the inner Solver has stopped at its largest number of passes,
+  * counts as solved with kStopIter. An exception thrown by an inner
   * Solver (e.g., one that does not apply to the HQPBlock) is passed on,
   * the HQPSolver being left unlocked. */
 
@@ -363,7 +453,8 @@ class HQPSolver : public Solver
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// returns the inner Solver of level p (nullptr if there is none)
  /** Returns the inner Solver of level p, nullptr if it has not been created
-  * yet [see create_inner()]; that of level 0 is there as soon as the
+  * yet [see create_inner()] or, with intOneInner, if level p is solved by
+  * that of a previous level; that of level 0 is there as soon as the
   * HQPSolver has both the Block and a BlockSolverConfig with a Solver that
   * is in the factory. */
 
@@ -390,6 +481,18 @@ class HQPSolver : public Solver
   return( idx_type( strLastHQPSPar ) );
   }
 
+ /// returns the number of vector-of-int parameters (Solver's included)
+
+ [[nodiscard]] idx_type get_num_vint_par( void ) const override {
+  return( idx_type( vintLastHQPSPar ) );
+  }
+
+ /// returns the number of vector-of-string parameters (Solver's included)
+
+ [[nodiscard]] idx_type get_num_vstr_par( void ) const override {
+  return( idx_type( vstrLastHQPSPar ) );
+  }
+
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
  /// returns the default value of the int parameter par [see set_par()]
@@ -409,7 +512,7 @@ class HQPSolver : public Solver
  /// returns the default value of the double parameter par
 
  [[nodiscard]] double get_dflt_dbl_par( idx_type par ) const override {
-  if( par == dblSlackTol )
+  if( ( par == dblSlackTol ) || ( par == dblSlackRelTol ) )
    return( 0 );
   return( Solver::get_dflt_dbl_par( par ) );
   }
@@ -422,6 +525,26 @@ class HQPSolver : public Solver
   if( par == strInnerBSC )
    return( empty );
   return( Solver::get_dflt_str_par( par ) );
+  }
+
+ /// returns the default value of the vector-of-int parameter par
+
+ [[nodiscard]] const std::vector< int > & get_dflt_vint_par( idx_type par )
+  const override {
+  static const std::vector< int > _empty;
+  if( par == vintLevelBSCfg )
+   return( _empty );
+  return( Solver::get_dflt_vint_par( par ) );
+  }
+
+ /// returns the default value of the vector-of-string parameter par
+
+ [[nodiscard]] const std::vector< std::string > & get_dflt_vstr_par(
+                                             idx_type par ) const override {
+  static const std::vector< std::string > _empty;
+  if( par == vstrInnerCfg )
+   return( _empty );
+  return( Solver::get_dflt_vstr_par( par ) );
   }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
@@ -447,6 +570,8 @@ class HQPSolver : public Solver
  [[nodiscard]] double get_dbl_par( idx_type par ) const override {
   if( par == dblSlackTol )
    return( f_tol );
+  if( par == dblSlackRelTol )
+   return( f_rel );
   return( Solver::get_dbl_par( par ) );
   }
 
@@ -457,6 +582,24 @@ class HQPSolver : public Solver
   if( par == strInnerBSC )
    return( f_bsc_name );
   return( Solver::get_str_par( par ) );
+  }
+
+ /// returns the current value of the vector-of-int parameter par
+
+ [[nodiscard]] const std::vector< int > & get_vint_par( idx_type par )
+  const override {
+  if( par == vintLevelBSCfg )
+   return( v_LevelBSCfg );
+  return( Solver::get_vint_par( par ) );
+  }
+
+ /// returns the current value of the vector-of-string parameter par
+
+ [[nodiscard]] const std::vector< std::string > & get_vstr_par( idx_type par )
+  const override {
+  if( par == vstrInnerCfg )
+   return( v_FCfg );
+  return( Solver::get_vstr_par( par ) );
   }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
@@ -482,6 +625,8 @@ class HQPSolver : public Solver
   const override {
   if( name == "dblSlackTol" )
    return( dblSlackTol );
+  if( name == "dblSlackRelTol" )
+   return( dblSlackRelTol );
   return( Solver::dbl_par_str2idx( name ) );
   }
 
@@ -492,6 +637,24 @@ class HQPSolver : public Solver
   if( name == "strInnerBSC" )
    return( strInnerBSC );
   return( Solver::str_par_str2idx( name ) );
+  }
+
+ /// returns the index of the vector-of-int parameter with the given name
+
+ [[nodiscard]] idx_type vint_par_str2idx( const std::string & name )
+  const override {
+  if( name == "vintLevelBSCfg" )
+   return( vintLevelBSCfg );
+  return( Solver::vint_par_str2idx( name ) );
+  }
+
+ /// returns the index of the vector-of-string parameter with the given name
+
+ [[nodiscard]] idx_type vstr_par_str2idx( const std::string & name )
+  const override {
+  if( name == "vstrInnerCfg" )
+   return( vstrInnerCfg );
+  return( Solver::vstr_par_str2idx( name ) );
   }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
@@ -513,9 +676,9 @@ class HQPSolver : public Solver
 
  [[nodiscard]] const std::string & dbl_par_idx2str( idx_type idx )
   const override {
-  static const std::string par = "dblSlackTol";
-  if( idx == dblSlackTol )
-   return( par );
+  static const std::string pars[] = { "dblSlackTol" , "dblSlackRelTol" };
+  if( ( idx >= dblSlackTol ) && ( idx < dblLastHQPSPar ) )
+   return( pars[ idx - dblSlackTol ] );
   return( Solver::dbl_par_idx2str( idx ) );
   }
 
@@ -527,6 +690,26 @@ class HQPSolver : public Solver
   if( idx == strInnerBSC )
    return( par );
   return( Solver::str_par_idx2str( idx ) );
+  }
+
+ /// returns the name of the vector-of-int parameter with the given index
+
+ [[nodiscard]] const std::string & vint_par_idx2str( idx_type idx )
+  const override {
+  static const std::string _vintLevelBSCfg = "vintLevelBSCfg";
+  if( idx == vintLevelBSCfg )
+   return( _vintLevelBSCfg );
+  return( Solver::vint_par_idx2str( idx ) );
+  }
+
+ /// returns the name of the vector-of-string parameter with the given index
+
+ [[nodiscard]] const std::string & vstr_par_idx2str( idx_type idx )
+  const override {
+  static const std::string _vstrInnerCfg = "vstrInnerCfg";
+  if( idx == vstrInnerCfg )
+   return( _vstrInnerCfg );
+  return( Solver::vstr_par_idx2str( idx ) );
   }
 
 /*-------------------- PROTECTED PART OF THE CLASS -------------------------*/
@@ -543,15 +726,23 @@ class HQPSolver : public Solver
  void create_inner( void );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
- /// creates an inner Solver out of the BlockSolverConfig and attaches it
- /** Creates, through the Solver factory, the first Solver of the
-  * BlockSolverConfig of strInnerBSC that is in the factory, configures it
-  * with its ComputeConfig, attaches it to the Block (without registering
-  * it) and gives it the log of the HQPSolver, if any; returns nullptr if
-  * there is no Block, no BlockSolverConfig or none of its Solver is in the
-  * factory. */
+ /// returns the position in vstrInnerCfg of the BlockSolverConfig of p
+ /** Returns the position k in vstrInnerCfg of the BlockSolverConfig of
+  * level p [see set_par( std::vector< int > )], -1 if level p has that of
+  * strInnerBSC. */
 
- Solver * new_inner( void );
+ [[nodiscard]] int level_BSCfg( Index p ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// creates the inner Solver of level p and attaches it
+ /** Creates, through the Solver factory, the first Solver of the
+  * BlockSolverConfig of level p [see level_BSCfg()] that is in the
+  * factory, configures it with its ComputeConfig, attaches it to the Block
+  * (without registering it) and gives it the log of the HQPSolver, if any;
+  * returns nullptr if there is no Block, no BlockSolverConfig or none of
+  * its Solver is in the factory. */
+
+ Solver * new_inner( Index p = 0 );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// detaches and deletes the inner Solvers, if any
@@ -562,7 +753,11 @@ class HQPSolver : public Solver
 
  std::string f_bsc_name;      ///< filename of the inner BlockSolverConfig
  BlockSolverConfig * f_bsc;   ///< the inner BlockSolverConfig
- std::vector< Solver * > v_inner;  ///< the inner Solver of each level
+ std::vector< Solver * > v_inner;        ///< the inner Solver of each level
+
+ std::vector< std::string > v_FCfg;      ///< vstrInnerCfg
+ std::vector< Configuration * > v_Cfg;   ///< the "Configuration cache"
+ std::vector< int > v_LevelBSCfg;        ///< vintLevelBSCfg
 
  int f_prox;                  ///< intProxCenter
  int f_relax;                 ///< intRelaxLower
@@ -570,6 +765,7 @@ class HQPSolver : public Solver
  int f_one;                   ///< intOneInner
  int f_verb;                  ///< intLogVerb
  double f_tol;                ///< dblSlackTol
+ double f_rel;                ///< dblSlackRelTol
 
  int f_status;                ///< status of the last compute()
  long f_iter;                 ///< iterations of the inner Solvers in it

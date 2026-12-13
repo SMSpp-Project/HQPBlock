@@ -429,11 +429,13 @@ class HQPDistBlock : public HQPLevelBlock
   *   from the owners was;
   *
   * - each sub-Block is moved to level p + 1 [see HQPBlock::next_level()],
-  *   the slacks of level p being fixed at these values, with \p tol.
+  *   the slacks of level p being fixed at these values, with \p tol and
+  *   \p rel.
   *
   * The changes are issued as Modification according to \p issueMod. */
 
- void next_level( double tol = 0 , ModParam issueMod = eModBlck ) override;
+ void next_level( double tol = 0 , ModParam issueMod = eModBlck ,
+                  double rel = 0 ) override;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// computes the slacks of level p at the current \f$ x \f$ of the owners
@@ -592,12 +594,12 @@ class HQPDistBlock : public HQPLevelBlock
  /// brings the coupling rows of level p to the state s, with kBenders
  /** As HQPBlock::set_level_state() does for its rows, for the coupling rows
   * of level p in the HQPDistBlock: kFixed fixes their slacks at their values
-  * at the x of the owners (plus \p tol on the inequality ones), kOff fixes
-  * them to 0 and relaxes the rows, kFree frees the slacks and enforces the
-  * rows. */
+  * at the x of the owners (those of the inequality ones times 1 + \p rel
+  * plus \p tol), kOff fixes them to 0 and relaxes the rows, kFree frees the
+  * slacks and enforces the rows. */
 
  void set_coupling_state( Index p , HQPBlock::level_state s , double tol ,
-                          ModParam issueMod );
+                          ModParam issueMod , double rel = 0 );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// puts the slacks of the coupling rows of level p in the Objective or out

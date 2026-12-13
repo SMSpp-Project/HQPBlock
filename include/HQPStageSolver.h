@@ -149,7 +149,14 @@ namespace SMSpp_di_unipi_it
  * the rows written on the stages are computed the first time and again only
  * after a Modification that changes the coefficients of some row (e.g.,
  * HQPBlock::set_A()), or after an NBModification, while a change of the
- * right-hand sides only is read by the next compute().
+ * right-hand sides only is read by the next compute(). The data of each
+ * stage of the subproblem are written anew only when the rows of the
+ * working set or the violated tasks of the stage change, and the recursion
+ * is recomputed only from the largest stage whose data have changed down to
+ * stage 0, also from a compute() to the next one [see intIncremental]; its
+ * rank decisions are taken by QR factorizations with column pivoting,
+ * which give the rank of the singular value decomposition or call it [see
+ * intRankQR].
  *
  * compute() throws std::invalid_argument if the Block is not an HQPBlock,
  * if it has no stage structure or it has hard rows [see
@@ -176,6 +183,8 @@ class HQPStageSolver : public Solver
  /// public enum for the int parameters of HQPStageSolver
  enum int_par_type_HQPSS {
   intWarmStart = intLastAlgPar ,  ///< warm start from the previous compute()
+  intIncremental ,  ///< recompute only the stages whose data changed
+  intRankQR ,       ///< rank decisions by QR with column pivoting
   intLastHQPSSPar  ///< first allowed int parameter for derived classes
   };
 
@@ -268,7 +277,37 @@ class HQPStageSolver : public Solver
   * absolute value of the dropped combinations of the right-hand sides
   * (\f$ U_2^\top e \f$ beyond the rank of the second decomposition, and the
   * rows of \f$ \Gamma_0 \f$ if \f$ x_0 \f$ has size 0) is the inconsistency
-  * of the rows. */
+  * of the rows.
+  *
+  * With use_qr, each decomposition is first a QR factorization with column
+  * pivoting, \f$ M \Pi = Q R \f$, whose rank \f$ r \f$ is that of the
+  * diagonal entries of \f$ R \f$ above \f$ \tau \max \{ | R_{11} | , s \}
+  * \f$, \f$ s \f$ the norm above; the rank is that of the singular values
+  * if \f$ \| R_{22} \|_F \f$ (the trailing block, \f$ \sigma_{r+1} \leq
+  * \| R_{22} \|_2 \f$) is at most this bound and \f$ 1 / \| R_{11}^{-1}
+  * \|_F \f$ (the leading \f$ r \times r \f$ block, \f$ \sigma_r \geq
+  * \sigma_{\min}( R_{11} ) \f$) is above \f$ \tau \max \{ \| M \|_F , s
+  * \} \f$, \f$ | R_{11} | \leq \sigma_1 \leq \| M \|_F \f$, and then
+  * \f$ U = Q \f$, \f$ R_{22} \f$ is taken as 0 and \f$ \Sigma_1 \f$ is
+  * replaced by a triangular \f$ L \f$ such that \f$ M = U_1 L V_1^\top
+  * \f$ (\f$ L = R_{11} \f$ and \f$ V = \Pi \f$ if \f$ r \f$ is the
+  * number of columns, otherwise \f$ L^\top \f$ the factor of the QR
+  * factorization of \f$ ( R_{11} , R_{12} )^\top \f$, a complete
+  * orthogonal decomposition); otherwise, the singular value decomposition
+  * is computed. The formulae above hold with \f$ L^{-1} \f$ and \f$ L^{-\top}
+  * \f$ in place of \f$ \Sigma_1^{-1} \f$, \f$ U_1 \f$, \f$ V_1 \f$ and
+  * \f$ L \f$ spanning the same spaces.
+  *
+  * Since stage \f$ k \f$ only depends on its data and on what stage \f$ k
+  * + 1 \f$ gives it (\f$ P_{k+1} \f$, \f$ p_{k+1} \f$, \f$ \Gamma_{k+1}
+  * \f$, \f$ \gamma_{k+1} \f$), with incremental solve() recomputes the
+  * recursion only from the largest stage touched since the previous one
+  * [see touch()] down to stage 0, as in the modification of the Riccati
+  * factorization of [I. Nielsen, D. Axehill, Low-rank modifications of
+  * Riccati factorizations for model predictive control, IEEE Transactions
+  * on Automatic Control 63(3), 872-879, 2018, section 4.4], and nothing if
+  * no stage is touched and the tolerance and use_qr are those of the
+  * previous one; the result is the same as from scratch, bit by bit. */
 
  class StageEQP
  {
@@ -277,7 +316,21 @@ class HQPStageSolver : public Solver
   [[nodiscard]] Index num_stages( void ) const { return( A.size() ); }
 
   /// resizes the data to N stages, all the matrices and vectors empty
+  /** Resizes the data to N stages, all the matrices and vectors empty, and
+   * touches all of them. */
+
   void resize( Index N );
+
+  /// records that the data of stage k (from 0 to N) have changed
+  /** Records that some of \f$ A_k \f$, \f$ B_k \f$, \f$ c_k \f$, \f$ Q_k
+   * \f$, \f$ S_k \f$, \f$ R_k \f$, \f$ q_k \f$, \f$ r_k \f$, \f$ G_k \f$,
+   * \f$ H_k \f$ and \f$ g_k \f$ have changed, which an incremental solve()
+   * needs to know. */
+
+  void touch( Index k ) {
+   if( k < v_dirty.size() )
+    v_dirty[ k ] = 1;
+   }
 
   /// solves the problem, with tol the tolerance of the rank decisions
   /** Solves the problem, writing the trajectory in x and u and the
@@ -298,21 +351,41 @@ class HQPStageSolver : public Solver
   Index dropped = 0;  ///< the dependent rows dropped by the last solve()
   Index to_go = 0;    ///< the rows of the constraints-to-go in it
 
+  bool incremental = false;  ///< recompute only from the stages touched
+  bool use_qr = true;        ///< rank decisions by QR, SVD if uncertain
+
+  Index steps = 0;  ///< the stages of the recursion done by the last solve()
+  Index n_qr = 0;   ///< the QR factorizations computed by it
+  Index n_svd = 0;  ///< the singular value decompositions computed by it
+
   protected:
-  /// what the recursion keeps of each stage for the forward sweep
+  /// what the recursion keeps of each stage
   struct Stage
   {
-   Mat K;         ///< the feedback
-   Vec k;         ///< the feedforward
+   Mat K;          ///< the feedback
+   Vec k;          ///< the feedforward
    Mat Quu , Qux;  ///< the Hessian blocks of the stage
-   Vec qu;        ///< the gradient block in u
-   Mat U , V;      ///< the decomposition of C_u
-   Vec sigma;     ///< its non-zero singular values
-   Mat T;         ///< the independent rows of U_2^T C_x
-   Index m = 0;   ///< the number of rows of the stage
+   Vec qu;         ///< the gradient block in u
+   Mat U , V;      ///< the orthogonal factors of the decomposition of C_u
+   Vec sigma;      ///< its non-zero singular values (lkind 0)
+   Mat L;          ///< its triangular factor (lkind 1 upper, 2 lower)
+   Index rk = 0;   ///< its rank
+   char lkind = 0;  ///< 0 SVD, 1 or 2 QR
+   Mat T;          ///< the independent rows of U_2^T C_x
+   Index m = 0;    ///< the number of rows of the stage
+
+   // what the stage passes to the previous one, and its counts
+   Mat P , Gam;           ///< the cost-to-go and the constraint-to-go
+   Vec p , gam;           ///< their vectors
+   double incons = 0;     ///< the inconsistency of its dropped rows
+   Index dropped = 0;     ///< its dependent rows dropped
+   Index to_go = 0;       ///< the rows of its constraint-to-go
    };
 
-  std::vector< Stage > v_st;  ///< one for each stage, N + 1 for x_0
+  std::vector< Stage > v_st;      ///< one for each stage, N + 1 for x_0
+  std::vector< char > v_dirty;    ///< the stages touched, 0 .. N
+  double f_tol = -1;              ///< the tolerance of the last solve()
+  bool f_qr = true;               ///< use_qr in the last solve()
   };
 
 /*---------------------- CONSTRUCTOR AND DESTRUCTOR ------------------------*/
@@ -328,7 +401,12 @@ class HQPStageSolver : public Solver
 /*-------------------------- OTHER INITIALIZATIONS -------------------------*/
  /// sets the Block, which compute() requires to be an HQPBlock
  /** Sets the Block of the HQPStageSolver, forgetting the dynamics, the rows
-  * written on the stages and the working set of the previous one. */
+  * written on the stages and the working set of the previous one, and,
+  * if the Block is an HQPBlock whose Variable are not there, generates
+  * its abstract representation (Variable, Constraint and Objective),
+  * which compute() reads and in which get_var_solution() writes, under
+  * its lock() if not owned already (std::runtime_error if it cannot be
+  * locked). */
 
  void set_Block( Block * block ) override;
 
@@ -341,6 +419,22 @@ class HQPStageSolver : public Solver
   *   violated tasks of the previous compute(), by the index of the rows in
   *   the HQPBlock [see the general notes]; the other values are reserved
   *   for warm starts still to be defined, and rejected;
+  *
+  * - intIncremental [1]: 0, each subproblem runs the recursion of StageEQP
+  *   over all the stages; 1, only the stages whose data differ from those
+  *   of the previous subproblem (by a row entering or leaving the working
+  *   set, or a task entering or leaving \f$ \mathcal{V} \f$, or else) are
+  *   written anew, and the recursion runs from the largest of them down to
+  *   stage 0 [see StageEQP::incremental], also from a compute() to the
+  *   next one, whose data are compared with those of the previous one; the
+  *   result is the same, bit by bit;
+  *
+  * - intRankQR [1]: 0, the rank decisions of the recursion are taken by
+  *   singular value decompositions; 1, by QR factorizations with column
+  *   pivoting, a singular value decomposition being computed only when the
+  *   QR factorization cannot prove that the rank is that of the singular
+  *   values [see StageEQP::use_qr]; the solution is the same but for
+  *   rounding;
   *
   * - intMaxIter [10000]: the maximum number of subproblems solved by a
   *   compute(), after which it stops with kStopIter;
@@ -454,6 +548,27 @@ class HQPStageSolver : public Solver
  [[nodiscard]] double get_inconsistency( void ) const { return( f_incons ); }
 
  /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the stages of the recursion done by the last compute()
+ /** Returns the number of stages of the recursion of StageEQP (each with
+  * two rank decisions, that of \f$ C_u \f$ and that of \f$ U_2^\top C_x
+  * \f$; the one of \f$ x_0 \f$ included) done by the subproblems of the
+  * last compute(), \f$ N + 2 \f$ for each subproblem with intIncremental
+  * == 0 [see get_num_qr() and get_num_svd()]. */
+
+ [[nodiscard]] long get_stage_steps( void ) const { return( f_steps ); }
+
+ /// returns the QR factorizations computed by the last compute()
+
+ [[nodiscard]] long get_num_qr( void ) const { return( f_n_qr ); }
+
+ /// returns the singular value decompositions computed by the last compute()
+ /** Returns the singular value decompositions computed by the last
+  * compute(), those that replace a QR factorization that cannot prove the
+  * rank with intRankQR == 1 [see set_par()]. */
+
+ [[nodiscard]] long get_num_svd( void ) const { return( f_n_svd ); }
+
+ /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// returns true if the last compute() started from the previous one
  /** Returns true if the last compute() started from the solution of the
   * subproblem of the working set of the previous one [see intWarmStart]. */
@@ -478,7 +593,8 @@ class HQPStageSolver : public Solver
  /// returns the default value of the int parameter par [see set_par()]
 
  [[nodiscard]] int get_dflt_int_par( idx_type par ) const override {
-  if( par == intWarmStart )
+  if( ( par == intWarmStart ) || ( par == intIncremental ) ||
+      ( par == intRankQR ) )
    return( 1 );
   if( par == intMaxIter )
    return( 10000 );
@@ -502,6 +618,10 @@ class HQPStageSolver : public Solver
  [[nodiscard]] int get_int_par( idx_type par ) const override {
   if( par == intWarmStart )
    return( f_warm_start );
+  if( par == intIncremental )
+   return( f_incremental );
+  if( par == intRankQR )
+   return( f_rank_qr );
   if( par == intMaxIter )
    return( f_max_iter );
   if( par == intLogVerb )
@@ -529,6 +649,10 @@ class HQPStageSolver : public Solver
  int_par_str2idx( const std::string & name ) const override {
   if( name == "intWarmStart" )
    return( intWarmStart );
+  if( name == "intIncremental" )
+   return( intIncremental );
+  if( name == "intRankQR" )
+   return( intRankQR );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -551,9 +675,10 @@ class HQPStageSolver : public Solver
 
  [[nodiscard]] const std::string &
  int_par_idx2str( idx_type idx ) const override {
-  static const std::string par = "intWarmStart";
-  if( idx == intWarmStart )
-   return( par );
+  static const std::string pars[] = { "intWarmStart" , "intIncremental" ,
+				      "intRankQR" };
+  if( ( idx >= intWarmStart ) && ( idx < intLastHQPSSPar ) )
+   return( pars[ idx - intWarmStart ] );
   return( Solver::int_par_idx2str( idx ) );
   }
 
@@ -614,12 +739,24 @@ class HQPStageSolver : public Solver
  void to_columns( Vec & z ) const;
 
  /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// writes stage k of the subproblem, touching it if it has changed
+ /** Writes into the StageEQP the data of stage k of the subproblem with the
+  * rows of the working set in v_eqp_rows[ k ] and the violated tasks in
+  * v_st_viol[ k ], and touches it [see StageEQP::touch()] if they differ
+  * from those that are there. */
+
+ void write_stage( Index k );
+
+ /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// solves the subproblem of the working set and of the violated tasks
  /** Fills the StageEQP with the subproblem of the working set (the rows of
   * v_hard whose flag in work is true, the equality ones always) and of the
   * violated tasks of the level (those whose flag in viol is true), solves
-  * it and writes its solution in zbar; updates the inconsistency and the
-  * iterations. If the solution violates a row of the working set by more
+  * it and writes its solution in zbar; updates the inconsistency, the
+  * iterations and the counts of the recursion; only the stages whose rows
+  * or violated tasks differ from those of the previous subproblem are
+  * written anew [see write_stage()], and all of them at the first one of
+  * a compute(). If the solution violates a row of the working set by more
   * than dblFeasTol, as rows dependent but for rounding can make it do, it
   * is solved again with the tolerance of the rank decisions multiplied by
   * 100, up to 1e-6. */
@@ -640,6 +777,8 @@ class HQPStageSolver : public Solver
 /*--------------------------- PROTECTED FIELDS -----------------------------*/
 
  int f_warm_start = 1;      ///< intWarmStart
+ int f_incremental = 1;     ///< intIncremental
+ int f_rank_qr = 1;         ///< intRankQR
  int f_max_iter = 10000;    ///< intMaxIter
  int f_verb = 0;            ///< intLogVerb
  double f_rank_tol = 0;     ///< dblRankTol
@@ -689,12 +828,23 @@ class HQPStageSolver : public Solver
  /// for each row of each stage of the subproblem, the factor it is divided by
  std::vector< Vec_double > v_eqp_scale;
 
+ // what each stage of the subproblem is made of, by stage
+ std::vector< std::vector< Index > > v_st_cols;   ///< the columns
+ std::vector< std::vector< Index > > v_st_eq;     ///< the equality tasks
+ std::vector< std::vector< Index > > v_st_in;     ///< the inequality tasks
+ std::vector< std::vector< Index > > v_st_hard;   ///< the hard rows
+ std::vector< std::vector< Index > > v_st_viol;   ///< the violated tasks
+ std::vector< char > v_st_stale;  ///< the stage is to be written anew
+
  // the results
  int f_status = kUnEval;  ///< the status of the last compute()
  bool f_has_sol = false;  ///< a solution is there
  bool f_warm = false;     ///< the last compute() started warm
  long f_iter = 0;         ///< the subproblems solved in it
  double f_incons = 0;     ///< the largest inconsistency in it
+ long f_steps = 0;        ///< the stages of the recursion done in it
+ long f_n_qr = 0;         ///< the QR factorizations computed in it
+ long f_n_svd = 0;        ///< the singular value decompositions in it
  double f_value = 0;      ///< the value of the Objective
  Vec f_z;                 ///< the solution
  Index f_sol_level = 0;   ///< the level of the solution

@@ -1,0 +1,17 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - static-lazy.txt - - - - - - - - - - - - - - -
+#
+# The static_constraints of an HQPBlock whose linear hard inequality rows
+# are lazy, at most one of them entering the model at each separation [see
+# HQPBlock::generate_abstract_constraints()], which the unit test gives to
+# one.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<std::pair<int,int>>  # exact type of the Configuration
+2 1  # bit 2: the linear hard inequality rows lazy; at most 1 at a time
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - END static-lazy.txt - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

@@ -1,0 +1,18 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - static-bounds.txt - - - - - - - - - - - - - - -
+#
+# The static_constraints of an HQPBlock whose linear hard inequality rows
+# are lazy, all the violated ones entering the model at each separation,
+# and those with a single nonzero are bounds [see
+# HQPBlock::generate_abstract_constraints()], which the unit test gives to
+# one.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<std::pair<int,int>>  # exact type of the Configuration
+6 0  # bits 2 and 4: lazy rows, those with a single nonzero as bounds
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - END static-bounds.txt - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

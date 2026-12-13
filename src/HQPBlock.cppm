@@ -27,6 +27,9 @@
 
 module;
 
+#if defined( HQPBlock_MODULE_DAQP )
+ #include "HQPDAQPSolver.h"
+#endif
 #include "HQPDistBlock.h"
 #include "HQPSolver.h"
 #include "HQPStageSolver.h"
@@ -43,7 +46,13 @@ export namespace SMSpp_di_unipi_it {
 
  // HQPBlock.h
  using SMSpp_di_unipi_it::HQPBlock;
+ using SMSpp_di_unipi_it::HQPBlockMod;
  using SMSpp_di_unipi_it::HQPLevelBlock;
+
+ // HQPDAQPSolver.h
+#if defined( HQPBlock_MODULE_DAQP )
+ using SMSpp_di_unipi_it::HQPDAQPSolver;
+#endif
 
  // HQPDistBlock.h
  using SMSpp_di_unipi_it::HQPDistBlock;

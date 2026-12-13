@@ -47,6 +47,8 @@
 
 #include "LinearFunction.h"
 
+#include "OneVarConstraint.h"
+
 #include "QuadFunction.h"
 
 /*--------------------------------------------------------------------------*/
@@ -117,10 +119,11 @@ class HQPLevelBlock : public Block
  /// moves the abstract representation from level p to level p + 1
  /** Moves the abstract representation from the current level p to level
   * p + 1, the slacks of level p being fixed at their values at the current
-  * \f$ x \f$ plus \p tol on the inequality ones [see
-  * HQPBlock::next_level()]. */
+  * \f$ x \f$, those of the inequality ones times 1 + \p rel plus \p tol
+  * [see HQPBlock::next_level()]. */
 
- virtual void next_level( double tol = 0 , ModParam issueMod = eModBlck ) = 0;
+ virtual void next_level( double tol = 0 , ModParam issueMod = eModBlck ,
+                          double rel = 0 ) = 0;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// computes the slacks of level p at the current \f$ x \f$
@@ -280,13 +283,19 @@ class HQPLevelBlock : public Block
  * them by the linear cuts of an outer approximation, which it separates at
  * the current \f$ x \f$ [see generate_dynamic_constraints()] and a Solver
  * asks for in a loop of solves (e.g., a :MILPSolver with intRelaxIntVars ==
- * 2), each level being then a QP with linear rows only.
+ * 2), each level being then a QP with linear rows only. The cuts are either
+ * in the space of \f$ x \f$, one for each row, or, in the lifted
+ * (extended) formulation that the BlockConfig may ask for [see
+ * generate_abstract_variables()], one for each term of a separable row,
+ * each term having its own auxiliary column.
  *
  * The data \f$ A_p \f$, \f$ b_p \f$, \f$ C_p \f$, \f$ d_p \f$ and the
  * weights can be changed with the methods of the class [see set_b() and the
  * others], which change the abstract representation by Modification, so
  * that, e.g., a new step of a Model Predictive Control scheme is a set of
- * Modification of the same Block rather than a new one. The data is meant
+ * Modification of the same Block rather than a new one; a change of the
+ * linear rows is also told by a "physical" HQPBlockMod, for the Solver that
+ * read the data rather than the abstract representation. The data is meant
  * to be changed only through these methods: a change made directly to the
  * abstract representation is not reflected in the data of the HQPBlock.
  *
@@ -589,7 +598,50 @@ class HQPBlock : public HQPLevelBlock
   * \f$ n \f$ free ColVariable \f$ x \f$ (named "x"), the free slacks \f$ v
   * \f$ of all the equality rows (named "v") and the non-negative slacks
   * \f$ w \f$ of all the inequality rows (named "w"), the slacks of level 0
-  * first, then those of level 1, ... */
+  * first, then those of level 1, ..., and the non-negative auxiliary
+  * columns of the lifted hard rows (named "lift"), if any.
+  *
+  * The static_variables Configuration (\p stvv, or that of the BlockConfig
+  * if \p stvv is nullptr) is a SimpleConfiguration< int >, a set of bits
+  * (0 if none) that asks for the lifted (extended) formulation of the
+  * nonlinear hard rows [see HardRows]: bit 1 for the sum-exp rows, bit 2
+  * for the p-norm rows and bit 4 for the quadratic rows whose \f$ Q_i \f$
+  * is diagonal (the other quadratic rows are not lifted); with bit 4 all
+  * the quadratic hard rows are imposed by cuts [see
+  * generate_abstract_constraints()]. A lifted row has one auxiliary
+  * column for each of its terms, and it becomes the linear rows
+  *
+  * \f[
+  *   \sum_k s_{ik} + l_i^\top x \leq u_i \;\;,\qquad
+  *   s_i t_i + l_i^\top x \leq u_i \;,\;\; \sum_k r_{ik} - t_i \leq 0
+  *   \;\;,\qquad \sum_{j \in J_i} s_{ij} + c_i^\top x \leq e_i
+  * \f]
+  *
+  * for a sum-exp, a p-norm and a quadratic row, \f$ J_i \f$ being the
+  * columns with \f$ ( Q_i )_{jj} \neq 0 \f$, plus the convex rows of the
+  * terms
+  *
+  * \f[
+  *   s_{ik} \geq c_{ik} \exp( a_{ik}^\top x + b_{ik} ) \;\;,\qquad
+  *   r_{ik} \geq | a_{ik}^\top x + b_{ik} |^{p_i} / t_i^{p_i - 1} \;\;,
+  *   \qquad s_{ij} \geq \tfrac{1}{2} ( Q_i )_{jj} x_j^2 \;\;,
+  * \f]
+  *
+  * the second one being the perspective of \f$ | z |^{p_i} \f$, which
+  * are imposed by cuts, each in the space of its term [see
+  * generate_dynamic_constraints()]; all the auxiliary columns are
+  * non-negative, which the rows of the terms imply. Projected on \f$ x \f$,
+  * the lifted rows are the rows of the data; the cuts of the terms give an
+  * outer approximation that a cut in the space of \f$ x \f$ may need
+  * exponentially many more rows to match, see
+  *
+  *   M. Lubin, E. Yamangil, R. Bent, J.P. Vielma, "Extended formulations in
+  *   mixed-integer convex programming", IPCO 2016, LNCS 9682:102-113, doi
+  *   10.1007/978-3-319-33461-5_9.
+  *
+  * The columns of row i of kind k are get_lift_terms( k , i ) in
+  * get_lift_vars() from get_lift_first( k , i ) on, followed by \f$ t_i
+  * \f$ for a p-norm row. */
 
  void generate_abstract_variables( Configuration * stvv = nullptr )
   override;
@@ -604,13 +656,55 @@ class HQPBlock : public HQPLevelBlock
   * "hard_ineq"), whose LinearFunction has only \f$ x \f$, and those of the
   * quadratic hard rows (named "hard_quad"), each one with a QuadFunction
   * whose active Variable are the \f$ x_j \f$ with an entry in \f$ c_i \f$
-  * or in \f$ Q_i \f$. If the static_constraints Configuration (\p stcc,
-  * or that of the BlockConfig if \p stcc is nullptr) is a
-  * SimpleConfiguration< int > with bit 1 set, "hard_quad" is empty and the
+  * or in \f$ Q_i \f$. The static_constraints Configuration (\p stcc,
+  * or that of the BlockConfig if \p stcc is nullptr) is either a
+  * SimpleConfiguration< int >, a set of bits, or a
+  * SimpleConfiguration< std::pair< int , int > >, the bits and a number
+  * \f$ k \geq 0 \f$, or a SimpleConfiguration< std::vector< int > >, the
+  * bits, \f$ k \f$ and a number \f$ h \geq 0 \f$ of initial cuts (missing
+  * entries being 0). With bit 1 set, "hard_quad" is empty and the
   * quadratic hard rows are imposed by cuts, as the sum-exp and the p-norm
-  * ones always are. Then come the dynamic groups, empty: "link" [see
-  * get_link_rows()] and "hard_cuts", the cuts of the nonlinear hard rows
-  * [see generate_dynamic_constraints()]. */
+  * ones always are (and as the quadratic ones are if they are lifted [see
+  * generate_abstract_variables()]); with bit 2 set, "hard_ineq" is empty
+  * and the linear hard inequality rows are lazy, i.e., each one enters the
+  * model, as it is, only once it is found violated, at most \f$ k \f$ of
+  * them at each call of generate_dynamic_constraints() (all the violated
+  * ones if \f$ k = 0 \f$, the default); with bits 2 and 4 set, those of
+  * them that have a single nonzero \f$ c \f$, in column \f$ j \f$, are
+  * rather bounds on \f$ x_j \f$, \f$ x_j \leq d / c \f$ if \f$ c > 0
+  * \f$ and \f$ x_j \geq d / c \f$ if \f$ c < 0 \f$, the tightest of each
+  * kind on each \f$ x_j \f$ making a BoxConstraint of the static group
+  * "hard_bounds", one for each \f$ x_j \f$ (\f$ - \infty \f$ and \f$ +
+  * \infty \f$ if there are none), always in the model; bit 4 without bit
+  * 2 is refused (the std::invalid_argument exception). The linear rows of
+  * the lifted hard rows [see generate_abstract_variables()] make the
+  * static group "hard_lift". Then come the dynamic groups: "link" [see
+  * get_link_rows()], empty, "hard_cuts", the cuts of the nonlinear hard
+  * rows, and "hard_lazy", the lazy hard rows, empty [see
+  * generate_dynamic_constraints()].
+  *
+  * With \f$ h > 0 \f$, "hard_cuts" starts with the initial cuts, a few
+  * cuts at points of the boundary of each row that are known without a
+  * solution, which save the first solves of the loop; they are cuts as the
+  * others, but they never age [see generate_dynamic_constraints()]. They
+  * are, for each term of a lifted row, the tangents at the two ends of the
+  * range of its argument that the right-hand side \f$ u \f$ allows to a
+  * term alone, i.e., \f$ \bar{z} = \log( u / c_{ik} ) \f$ and \f$ \bar{z} =
+  * \log( u / ( m_i c_{ik} ) ) \f$ for a sum-exp row of \f$ m_i \f$ terms
+  * (if \f$ u > 0 \f$), \f$ \rho = \pm 1 \f$ for a p-norm row and \f$
+  * \bar{x}_j = \pm ( 2 e_i / ( Q_i )_{jj} )^{1/2} \f$ for a quadratic row
+  * (if \f$ e_i > 0 \f$). A quadratic row that is not lifted and whose \f$
+  * Q_i \f$ is diagonal, on the columns \f$ J_i \f$, gets the cuts tangent
+  * to the ellipsoid that it defines on the \f$ x_j \f$, \f$ j \in J_i \f$,
+  * the other \f$ x \f$ being 0, at the \f$ h \f$ points of angles \f$ 2 \pi
+  * q / h \f$ if \f$ | J_i | = 2 \f$, at the \f$ 2 | J_i | \f$ ends of the
+  * axes otherwise; one that is not diagonal gets none. A p-norm row that is
+  * not lifted gets the cuts \f$ s_i w^\top ( A_i x + b_i ) + l_i^\top x
+  * \leq u_i \f$ for the \f$ w \f$ of the dual norm of the \f$ h \f$
+  * directions of angles \f$ 2 \pi q / h \f$ if \f$ A_i \f$ has 2 rows,
+  * \f$ w = \pm e_k \f$ otherwise; a sum-exp row that is not lifted gets
+  * none. With \f$ h \f$ points on a circle, the polygon of the cuts is
+  * within a relative \f$ 1 / \cos( \pi / h ) - 1 \f$ of the row. */
 
  void generate_abstract_constraints( Configuration * stcc = nullptr )
   override;
@@ -650,18 +744,78 @@ class HQPBlock : public HQPLevelBlock
   * \bar{x} > 0 \f$, the cut being otherwise that of the row itself. A cut
   * with the same coefficients and right-hand side (up to 1e-9 relative) as
   * one of the same row already in the group is not added again, and no cut
-  * is ever removed but by set_hard_se(), set_hard_SEl() and set_hard_SEb()
-  * [see there]; set_hard_eq(), set_hard_pn(), set_hard_Cq(), set_hard_PNl()
-  * and set_hard_PNb() change the cuts of the rows they change into cuts of
-  * the new rows. The cuts are added by
-  * Block::add_dynamic_constraints() with eNoBlck.
+  * is ever removed but by the ageing below and by set_hard_se(),
+  * set_hard_SEl() and set_hard_SEb() [see there]; set_hard_eq(),
+  * set_hard_pn(), set_hard_Cq(), set_hard_PNl() and set_hard_PNb() change
+  * the cuts of the rows they change into cuts of the new rows. The cuts
+  * are added by Block::add_dynamic_constraints() with eNoBlck.
+  *
+  * If the linear hard inequality rows are lazy [see
+  * generate_abstract_constraints()], it also adds to the dynamic group
+  * "hard_lazy" the rows \f$ c_i^\top x \leq d_i \f$ not in it yet that
+  * the current \f$ x \f$ violates by more than \f$ \tau \max\{ 1 , | d_i
+  * | \} \f$, the \f$ k \f$ most violated ones if they are more than \f$ k
+  * > 0 \f$; a lazy row is never removed, but all are when set_hard_C() or
+  * set_hard_d() change the data, and the next calls add again those that
+  * the new data have violated; those that are bounds [see
+  * generate_abstract_constraints()] are not separated.
+  *
+  * A lifted row [see generate_abstract_variables()] violated at \f$ x \f$
+  * as above is cut in the space of its terms: at the current values of
+  * \f$ x \f$ and of the auxiliary columns, a term is violated if the
+  * value \f$ f \f$ of its right-hand side exceeds its column by more than
+  * \f$ \tau \max\{ 1 , | f | \} \f$, and the most violated term always
+  * is. Each violated term gets the cut tangent to its row at the current
+  * point, i.e., with \f$ z = a_{ik}^\top x + b_{ik} \f$,
+  *
+  * \f[
+  *   s_{ik} \geq c_{ik} e^{\bar{z}} ( 1 + z - \bar{z} ) \;\;,\qquad
+  *   r_{ik} \geq p_i \, \mathrm{sgn}( \rho ) | \rho |^{p_i - 1} z -
+  *   ( p_i - 1 ) | \rho |^{p_i} t_i \;\;,\qquad
+  *   s_{ij} \geq ( Q_i )_{jj} \bar{x}_j x_j - \tfrac{1}{2} ( Q_i )_{jj}
+  *   \bar{x}_j^2 \;\;,
+  * \f]
+  *
+  * at \f$ \bar{z} = z \f$, \f$ \rho = z / t_i \f$ and \f$ \bar{x}_j = x_j
+  * \f$ (the second is valid for any \f$ \rho \f$ by Young's inequality,
+  * and \f$ \rho \f$ is taken large enough to separate the point if \f$
+  * t_i \leq 0 \f$), divided by \f$ \max\{ 1 , \| \cdot \|_\infty \} \f$ of
+  * its coefficients. With the boundary point, \f$ \bar{z} \f$ and \f$ |
+  * \bar{x}_j | \f$ are at most the values at which the term alone takes
+  * all the room \f$ B \f$ that the linear row leaves it at the current
+  * point (\f$ c_{ik} e^{\bar{z}} \leq B \f$, \f$ ( Q_i )_{jj} \bar{x}_j^2 /
+  * 2 \leq B \f$, if \f$ B > 0 \f$): the cut still separates the point,
+  * since its column is at most \f$ B \f$, and its coefficients stay
+  * bounded. The cuts of the terms do not depend on \f$ u_i \f$, \f$ l_i
+  * \f$ or \f$ c_i \f$, and they are linear in \f$ b_{ik} \f$, so that they
+  * survive all the changes of the data [see set_hard_se() and the
+  * others].
   *
   * The parameters come from \p dycc or, if it is not one of the following,
   * from the dynamic_constraints Configuration of the BlockConfig: a
   * SimpleConfiguration< double > is \f$ \tau \f$ (1e-9 if none), a
   * SimpleConfiguration< std::pair< double , int > > is \f$ \tau \f$ and
   * the bits of the method, 1 for the boundary point and 2 for the
-  * logarithmic form of the sum-exp rows (0 if none). */
+  * logarithmic form of the sum-exp rows (0 if none), and a
+  * SimpleConfiguration< std::vector< double > > is \f$ \tau \f$, the bits,
+  * a number \f$ q \geq 0 \f$ and a number \f$ a \geq 0 \f$ (the missing
+  * entries taking these defaults, \f$ q = 1 \f$ and \f$ a = 0 \f$):
+  *
+  * - \f$ q \f$ is the largest number of cuts that a violated row gets at
+  *   each call (all of them if \f$ q = 0 \f$): the \f$ q \f$ most violated
+  *   terms of a lifted row, and, for a row that is not lifted and with the
+  *   boundary point, also the cut at \f$ x \f$ besides that at the boundary
+  *   point if \f$ q \neq 1 \f$;
+  *
+  * - \f$ a > 0 \f$ removes a cut that has not been active at the current
+  *   point, i.e., whose slack exceeds \f$ \tau \max\{ 1 , | r | \} \f$, \f$
+  *   r \f$ being its right-hand side (hence whose multiplier is 0), at
+  *   \f$ a \f$ calls in a row, the initial cuts excepted [see
+  *   generate_abstract_constraints()]; this is done only at a call that
+  *   adds some cut, so that a removal never asks for a further solve by
+  *   itself, and a removed cut comes back as any other if it is violated
+  *   again. Removing the inactive cuts may make the loop of solves cycle,
+  *   which is why it is off by default. */
 
  void generate_dynamic_constraints( Configuration * dycc = nullptr )
   override;
@@ -705,6 +859,27 @@ class HQPBlock : public HQPLevelBlock
 
  bool is_feasible( bool useabstract = false ,
                    Configuration * fsbc = nullptr ) override;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns true if the current x satisfies the separated rows
+ /** Returns true if the current values of the ColVariable \f$ x \f$ satisfy
+  * each nonlinear hard row imposed by cuts, \f$ g_i( x ) \leq u_i \f$, up to
+  * the \f$ \tau \max\{ 1 , | u_i | \} \f$ of generate_dynamic_constraints(),
+  * \f$ \tau \f$ coming from \p dycc as there, i.e., if a call of it would
+  * add no cut for these rows; e.g., false after a loop of solves that has
+  * stopped at its largest number of passes before the cuts converged. The
+  * rule is that of the separation: a row violated beyond the tolerance
+  * still holds if the last call of generate_dynamic_constraints() was at
+  * this very \f$ x \f$ and each cut it gave for the row was already in
+  * the model [see known_cut()], since the violation is then the accuracy
+  * of the inner Solver on cuts it has (e.g., the primal tolerance of an
+  * active-set method above \f$ \tau \f$), which no cut can remove. With
+  * the linear hard rows lazy, it also returns false if one of them that is
+  * not in the model is violated beyond \f$ \tau \max\{ 1 , | d_h | \}
+  * \f$, i.e., if the separation would add it; those in the model are the
+  * inner Solver's. */
+
+ [[nodiscard]] bool cut_rows_hold( Configuration * dycc = nullptr ) const;
 
 /*----------------------- Methods for reading the data ---------------------*/
  /// returns the number \f$ n \f$ of variables
@@ -945,6 +1120,82 @@ class HQPBlock : public HQPLevelBlock
  [[nodiscard]] bool has_quad_cuts( void ) const { return( f_quad_cuts ); }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns true if the nonlinear hard row i of kind k is lifted
+ /** Returns true if the nonlinear hard row i of kind \p k is in the lifted
+  * formulation [see generate_abstract_variables()], as decided when the
+  * Variable are generated. */
+
+ [[nodiscard]] bool is_lifted( hard_row_kind k , Index i ) const {
+  return( nl_row( k , i ) < v_lift_first.size() &&
+          v_lift_first[ nl_row( k , i ) ] < Inf< Index >() );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the auxiliary columns of the lifted rows (the group "lift")
+
+ [[nodiscard]] const std::vector< ColVariable > & get_lift_vars( void )
+  const { return( v_aux ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the linear rows of the lifted rows (the group "hard_lift")
+ /** Returns the FRowConstraint of the static group "hard_lift", those of
+  * each lifted row in the order of the nonlinear hard rows (the quadratic
+  * ones first, then the sum-exp ones, then the p-norm ones), one for a
+  * sum-exp or a quadratic row and two for a p-norm one [see
+  * generate_abstract_variables()]. */
+
+ [[nodiscard]] const std::vector< FRowConstraint > & get_lift_rows( void )
+  const { return( v_lrow ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the first auxiliary column of the lifted row i of kind k
+ /** Returns the position in get_lift_vars() of the first auxiliary column
+  * of the lifted row i of kind \p k, which must be lifted [see
+  * is_lifted()]. */
+
+ [[nodiscard]] Index get_lift_first( hard_row_kind k , Index i ) const {
+  return( v_lift_first[ nl_row( k , i ) ] );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the number of terms of the lifted row i of kind k
+ /** Returns the number of terms, hence of auxiliary columns \f$ s_{ik} \f$
+  * or \f$ r_{ik} \f$, of the lifted row i of kind \p k, which must be
+  * lifted [see is_lifted()]. */
+
+ [[nodiscard]] Index get_lift_terms( hard_row_kind k , Index i ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns true if the linear hard inequality rows are lazy
+ /** Returns true if the linear hard inequality rows enter the model only
+  * once violated, in the group "hard_lazy" [see
+  * generate_abstract_constraints()], as decided when the Constraint are
+  * generated. */
+
+ [[nodiscard]] bool has_lazy_hard( void ) const { return( f_lazy_hard ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the rows of the dynamic group "hard_lazy"
+ /** Returns the std::list of the FRowConstraint of the dynamic Constraint
+  * group "hard_lazy", the lazy hard inequality rows found violated so far,
+  * each one as it would be in "hard_ineq" [see
+  * generate_dynamic_constraints()]; it is meant to be changed by the
+  * HQPBlock only. */
+
+ [[nodiscard]] const std::list< FRowConstraint > & get_lazy_rows( void )
+  const { return( v_lazy ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the BoxConstraint of the group "hard_bounds"
+ /** Returns the BoxConstraint of the static group "hard_bounds", the bounds
+  * on each \f$ x_j \f$ given by the lazy linear hard inequality rows with
+  * a single nonzero, empty if they are not bounds [see
+  * generate_abstract_constraints()]. */
+
+ [[nodiscard]] const std::vector< BoxConstraint > & get_hard_bounds( void )
+  const { return( v_hbox ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// returns the rows of the dynamic group "hard_cuts"
  /** Returns the std::list of the FRowConstraint of the dynamic Constraint
   * group "hard_cuts", the cuts of the nonlinear hard rows, each one with a
@@ -1012,17 +1263,21 @@ class HQPBlock : public HQPLevelBlock
   *
   * \f[
   *   v_p = W^e_p ( A_p x - b_p ) \;\;,\qquad
-  *   w_p = \max \{ \, 0 \,,\, W^i_p ( C_p x - d_p ) \, \} + \tau \;\;,
+  *   w_p = ( 1 + \delta ) \max \{ \, 0 \,,\, W^i_p ( C_p x - d_p ) \, \}
+  *         + \tau \;\;,
   * \f]
   *
   * so that the solution of \f$ (L_p) \f$, if written in the ColVariable,
   * is exactly feasible for \f$ (L_{p+1}) \f$ (\f$ \tau \geq 0 \f$, given
-  * by \p tol, allows a small violation of the inequalities of level p in
-  * the next levels); then the slacks of level p + 1 are made free (and its
-  * rows enforced, if they were relaxed) and they enter the Objective. The
-  * changes are issued as Modification according to \p issueMod. */
+  * by \p tol, and \f$ \delta \geq 0 \f$, given by \p rel, allow a
+  * violation of the inequalities of level p in the next levels, absolute
+  * and relative to the excess at the solution, respectively); then the
+  * slacks of level p + 1 are made free (and its rows enforced, if they were
+  * relaxed) and they enter the Objective. The changes are issued as
+  * Modification according to \p issueMod. */
 
- void next_level( double tol = 0 , ModParam issueMod = eModBlck ) override;
+ void next_level( double tol = 0 , ModParam issueMod = eModBlck ,
+                  double rel = 0 ) override;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// computes the slacks of level p at the current values of x
@@ -1114,6 +1369,11 @@ class HQPBlock : public HQPLevelBlock
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// changes \f$ d_h \f$ of the hard rows, as set_b() does for \f$ b_p \f$
+ /** As said, but with lazy hard rows [see generate_abstract_constraints()]
+  * all those in "hard_lazy" are rather removed, as by
+  * Block::remove_dynamic_constraints() with \p issueMod, and the bounds
+  * of "hard_bounds", if any, become those of the new data, by Modification
+  * of those that change according to \p issueMod. */
 
  void set_hard_d( const Vec_double & d , ModParam issueMod = eModBlck );
 
@@ -1124,6 +1384,11 @@ class HQPBlock : public HQPLevelBlock
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// changes \f$ C_h \f$ of the hard rows, as set_A() does for \f$ A_p \f$
+ /** As said, but with lazy hard rows [see generate_abstract_constraints()]
+  * all those in "hard_lazy" are rather removed, as by
+  * Block::remove_dynamic_constraints() with \p issueMod, and the bounds
+  * of "hard_bounds", if any, become those of the new data, by Modification
+  * of those that change according to \p issueMod. */
 
  void set_hard_C( const SparseMatrix & C , ModParam issueMod = eModBlck );
 
@@ -1133,7 +1398,8 @@ class HQPBlock : public HQPLevelBlock
   * \p e: those of the FRowConstraint "hard_quad" change, or, if the rows
   * are imposed by cuts, the right-hand sides of their cuts are shifted by
   * the change [see generate_dynamic_constraints()], each by Modification
-  * according to \p issueMod. */
+  * according to \p issueMod; that of the linear row of a lifted row
+  * changes instead [see generate_abstract_variables()]. */
 
  void set_hard_eq( const Vec_double & e , ModParam issueMod = eModBlck );
 
@@ -1145,7 +1411,9 @@ class HQPBlock : public HQPLevelBlock
   * \f$ l_i = 0 \f$, each by Modification according to \p issueMod; the
   * cuts of the logarithmic form of a row with \f$ l_i \neq 0 \f$, or whose
   * new \f$ u_i \f$ is not positive, are removed instead, as by
-  * Block::remove_dynamic_constraints() with \p issueMod. */
+  * Block::remove_dynamic_constraints() with \p issueMod. Of a lifted row,
+  * the right-hand side of its linear row changes instead, the cuts of its
+  * terms being independent of \f$ u_i \f$. */
 
  void set_hard_se( const Vec_double & u , ModParam issueMod = eModBlck );
 
@@ -1153,7 +1421,8 @@ class HQPBlock : public HQPLevelBlock
  /// changes the right-hand sides \f$ u_i \f$ of the p-norm hard rows
  /** Changes the right-hand sides \f$ u_i \f$ of the p-norm hard rows into
   * \p u, the right-hand sides of their cuts being shifted by the change,
-  * each by Modification according to \p issueMod. */
+  * each by Modification according to \p issueMod; that of the linear row
+  * of a lifted row changes instead. */
 
  void set_hard_pn( const Vec_double & u , ModParam issueMod = eModBlck );
 
@@ -1167,7 +1436,10 @@ class HQPBlock : public HQPLevelBlock
   * stay exact since their right-hand side does not depend on \f$ c_i \f$,
   * and are divided again by their largest coefficient [see
   * generate_dynamic_constraints()]; only the rows that change are touched,
-  * by Modification according to \p issueMod. */
+  * by Modification according to \p issueMod. Of a lifted row, the
+  * coefficients of its linear row change instead, the cuts of its terms
+  * being independent of \f$ c_i \f$; the same holds for set_hard_SEl()
+  * and set_hard_PNl(). */
 
  void set_hard_Cq( const SparseMatrix & Cq , ModParam issueMod = eModBlck );
 
@@ -1196,7 +1468,11 @@ class HQPBlock : public HQPLevelBlock
   * of one vector per row, of one entry per row of its SE[ i ] (empty
   * meaning all 0); since a cut is not linear in \f$ b_i \f$, the cuts of
   * a row whose \f$ b_i \f$ changes are removed, as by
-  * Block::remove_dynamic_constraints() with \p issueMod. */
+  * Block::remove_dynamic_constraints() with \p issueMod. The cut of a term
+  * of a lifted row is linear in \f$ b_{ik} \f$ [see
+  * generate_dynamic_constraints()]: its right-hand side is shifted
+  * instead, by Modification according to \p issueMod, as for
+  * set_hard_PNb(). */
 
  void set_hard_SEb( const std::vector< Vec_double > & b ,
                     ModParam issueMod = eModBlck );
@@ -1340,13 +1616,13 @@ class HQPBlock : public HQPLevelBlock
  /// brings the slacks and the rows of level p to the state s
  /** Brings the slacks and the rows of level p to the state \p s [see
   * level_state]: kFixed fixes the slacks at their values at the current x
-  * [see level_slacks()], \p tol being added to those of the inequality
-  * rows, kOff fixes them to 0 and relaxes the rows, kFree frees the slacks
-  * and enforces the rows; the changes are issued as Modification according
-  * to \p issueMod. */
+  * [see level_slacks()], those of the inequality rows times 1 + \p rel
+  * plus \p tol, kOff fixes them to 0 and relaxes the rows, kFree frees the
+  * slacks and enforces the rows; the changes are issued as Modification
+  * according to \p issueMod. */
 
  void set_level_state( Index p , level_state s , double tol ,
-                       ModParam issueMod );
+                       ModParam issueMod , double rel = 0 );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// puts the slacks of level p in the Objective (if in) or out of it
@@ -1390,9 +1666,13 @@ class HQPBlock : public HQPLevelBlock
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// true if a cut equal to ( cf , rhs ) is among those of the row r
+ /** True if a cut equal to ( \p cf , \p rhs ), \p cf sorted by Variable,
+  * is among those of the row \p r of the term \p term (Inf< Index >() for
+  * the cuts in the space of x). */
 
  [[nodiscard]] bool known_cut( Index r , const LinearFunction::v_coeff_pair
-                               & cf , double rhs ) const;
+                               & cf , double rhs ,
+                               Index term = Inf< Index >() ) const;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// shifts the cuts of the row i of kind k when its u goes from u0 to u1
@@ -1403,6 +1683,46 @@ class HQPBlock : public HQPLevelBlock
 
  void shift_cuts( hard_row_kind k , Index i , double u0 , double u1 ,
                   ModParam issueMod );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the value of the term h of the lifted row i of kind k
+ /** Returns the value \f$ f \f$ of the right-hand side of the row of the
+  * term h of the lifted row i of kind \p k [see
+  * generate_abstract_variables()] at \p x and at the auxiliary columns \p
+  * a (as get_lift_vars()), and writes in \p z its argument, \f$ z =
+  * a_{ik}^\top x + b_{ik} \f$ or \f$ x_j \f$; for a p-norm row, \f$ +
+  * \infty \f$ if \f$ t_i \leq 0 \f$ and \f$ z \neq 0 \f$. */
+
+ [[nodiscard]] double term_value( hard_row_kind k , Index i , Index h ,
+                                  const Vec_double & x ,
+                                  const Vec_double & a , double & z ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the cut of the term h of the lifted row i of kind k at the point pt
+ /** Writes in \p cf and \p rhs the cut of the term h of the lifted row i of
+  * kind \p k tangent at \p pt, i.e., \f$ \bar{z} \f$, \f$ \rho \f$ or
+  * \f$ \bar{x}_j \f$ [see generate_dynamic_constraints()], divided by \p
+  * scale, and in \p alpha the coefficient of \f$ z \f$ in it before the
+  * division; returns false if the cut is not finite. */
+
+ bool term_cut( hard_row_kind k , Index i , Index h , double pt ,
+                LinearFunction::v_coeff_pair & cf , double & rhs ,
+                double & scale , double & alpha );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the initial cuts of the nonlinear hard rows, in v_cuts
+ /** Puts in v_cuts (before it becomes the group "hard_cuts") the \p h
+  * initial cuts of each nonlinear hard row imposed by cuts [see
+  * generate_abstract_constraints()]. */
+
+ void initial_cuts( Index h );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the linear rows of the lifted rows, in v_lrow
+ /** Builds the FRowConstraint of the linear rows of the lifted rows [see
+  * generate_abstract_variables()] out of the data, with eNoMod. */
+
+ void lift_rows( void );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// a cut of a nonlinear hard row, as kept in v_row_cuts
@@ -1444,6 +1764,21 @@ class HQPBlock : public HQPLevelBlock
 
  void sync_cuts( void );
 
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// brings v_lazy_of to the rows that are in v_lazy
+
+ void sync_lazy( void );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// adds to "hard_lazy" the violated lazy rows, at most k if k > 0
+
+ void separate_lazy( const Vec_double & x , double tol );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// brings the bounds of "hard_bounds" to the data, by Modification
+
+ void set_hard_bounds( ModParam issueMod );
+
 /*--------------------------- PROTECTED FIELDS -----------------------------*/
 
  Index f_n;                         ///< number of variables
@@ -1478,6 +1813,8 @@ class HQPBlock : public HQPLevelBlock
  std::vector< FRowConstraint > v_hqd;  ///< the quadratic hard rows
  std::list< FRowConstraint > v_link;  ///< the rows of the group "link"
  std::list< FRowConstraint > v_cuts;  ///< the rows of the group "hard_cuts"
+ std::list< FRowConstraint > v_lazy;  ///< the rows of the group "hard_lazy"
+ std::vector< BoxConstraint > v_hbox;  ///< the bounds of "hard_bounds"
 
  /// a cut of a nonlinear hard row
  struct CutRef
@@ -1487,6 +1824,9 @@ class HQPBlock : public HQPLevelBlock
   double scale;  ///< the factor its coefficients were divided by
   bool log;      ///< true if of the logarithmic form of a sum-exp row
   Vec_double mb;  ///< s w of a p-norm row, the multiplier of b in the cut
+  Index term = Inf< Index >();  ///< the term of a lifted row, if any
+  Index age = 0;     ///< the calls in a row at which it has been inactive
+  bool init = false;  ///< true if it is an initial cut, which never ages
   };
 
  /// the cuts of each nonlinear hard row, in the order of nl_row()
@@ -1496,7 +1836,38 @@ class HQPBlock : public HQPLevelBlock
  /// strictly satisfied, nullptr if none, in the order of nl_row()
  std::vector< std::shared_ptr< const Vec_double > > v_inner_pt;
 
+ /// the x of the last separation, and whether each nonlinear row was
+ /// violated there with all its cuts already in the model
+ Vec_double v_sep_x;
+ std::vector< bool > v_sep_known;
+
+ std::vector< ColVariable > v_aux;      ///< the columns of "lift"
+ std::vector< FRowConstraint > v_lrow;  ///< the rows of "hard_lift"
+
+ /// for each nonlinear hard row, in the order of nl_row(), its first
+ /// column in v_aux, Inf< Index >() if it is not lifted
+ std::vector< Index > v_lift_first;
+
+ /// for each nonlinear hard row, in the order of nl_row(), its first row
+ /// in v_lrow if it is lifted
+ std::vector< Index > v_lift_row;
+
+ /// for each nonlinear hard row, in the order of nl_row(), the column j of
+ /// x of each term of a lifted quadratic row (empty for the others)
+ std::vector< std::vector< Index > > v_lift_x;
+
+ int f_lift_bits = 0;  ///< the bits of the lifted formulation, if any
+
  bool f_quad_cuts = false;  ///< true if the quadratic hard rows are cuts
+ bool f_lazy_hard = false;  ///< true if the linear hard rows are lazy
+ Index f_lazy_max = 0;      ///< most lazy rows added at a call, 0 = all
+
+ /// for each linear hard inequality row, its row in v_lazy if any
+ std::vector< const FRowConstraint * > v_lazy_of;
+ Index f_lazy_in = 0;       ///< number of non-nullptr in v_lazy_of
+
+ /// for each linear hard inequality row, true if it is a bound
+ std::vector< bool > v_is_bound;
 
  /// for each row, the columns of the active Variable of its LinearFunction
  /** For each row (the equality ones first, then the inequality ones), the
@@ -1534,6 +1905,86 @@ class HQPBlock : public HQPLevelBlock
 /*--------------------------------------------------------------------------*/
 
  };  // end( class( HQPBlock ) )
+
+/*--------------------------------------------------------------------------*/
+/*--------------------------- CLASS HQPBlockMod ----------------------------*/
+/*--------------------------------------------------------------------------*/
+/// a "physical" Modification of the linear rows of an HQPBlock
+/** Derived class from Modification saying that the data of the linear rows
+ * of an HQPBlock have changed, i.e., the matrix, the right-hand sides or
+ * the weights of either the equality or the inequality rows of a level, or
+ * those of the hard rows [see HQPBlock::set_A(), HQPBlock::set_hard_C(),
+ * ...]. It is issued, if anyone listens, whatever the abstract
+ * representation, since a change may not show in it: the abstract
+ * constraints may not have been generated, and the lazy hard rows not in
+ * the model only change the separation. */
+
+class HQPBlockMod : public Modification
+{
+/*----------------------- PUBLIC PART OF THE CLASS -------------------------*/
+
+ public:
+
+/*---------------------------- PUBLIC TYPES --------------------------------*/
+ /// the rows that have changed
+
+ enum HQPBlock_mod_type {
+  eLevelRows = 0 ,  ///< the rows of a level
+  eHardRows         ///< the hard rows
+  };
+
+/*---------------------- CONSTRUCTOR & DESTRUCTOR --------------------------*/
+ /// constructor: the HQPBlock, the type, the level and the kind of rows
+
+ HQPBlockMod( HQPBlock * fblock , int type , Block::Index p , bool eq )
+  : Modification( eModPhys | eModCnsSide | eModCnsCoef | eEffAny ) ,
+    f_Block( fblock ) , f_type( type ) , f_p( p ) , f_eq( eq ) {}
+
+ virtual ~HQPBlockMod() = default;  ///< destructor, does nothing
+
+/*-------------------- PUBLIC METHODS OF THE CLASS -------------------------*/
+
+ /// the HQPBlock to which the HQPBlockMod refers
+
+ Block * get_Block( void ) const override { return( f_Block ); }
+
+ /// the type of the HQPBlockMod
+
+ int type( void ) const { return( f_type ); }
+
+ /// the level of the rows, if type() is eLevelRows
+
+ Block::Index level( void ) const { return( f_p ); }
+
+ /// true if the equality rows have changed, false if the inequality ones
+
+ bool equality( void ) const { return( f_eq ); }
+
+/*--------------------- PROTECTED PART OF THE CLASS ------------------------*/
+
+ protected:
+
+ /// prints the HQPBlockMod
+
+ void print( std::ostream & output ) const override {
+  output << "HQPBlockMod[" << this << "]: "
+         << ( f_eq ? "equality" : "inequality" ) << " rows of ";
+  if( f_type == eHardRows )
+   output << "the hard level";
+  else
+   output << "level " << f_p;
+  }
+
+/*--------------------- PROTECTED FIELDS OF THE CLASS ----------------------*/
+
+ HQPBlock * f_Block;  ///< the HQPBlock
+ int f_type;          ///< the type
+ Block::Index f_p;    ///< the level
+ bool f_eq;           ///< the equality rows, or the inequality ones
+
+/*--------------------------------------------------------------------------*/
+
+ };  // end( class( HQPBlockMod ) )
 
 /** @} end( group( HQPBlock_CLASSES ) ) */
 

@@ -1,0 +1,16 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - static-bounds-alone.txt - - - - - - - - - - - - - -
+#
+# The static_constraints of an HQPBlock that asks for the bounds without
+# the lazy rows, which HQPBlock::generate_abstract_constraints() refuses
+# and the unit test checks that it does.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<int>  # exact type of the Configuration object
+4  # bit 4: the bounds, without bit 2
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - END static-bounds-alone.txt - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

@@ -491,7 +491,8 @@ void HQPDistBlock::reset_levels( bool relax_lower , ModParam issueMod )
 
 /*--------------------------------------------------------------------------*/
 
-void HQPDistBlock::next_level( double tol , ModParam issueMod )
+void HQPDistBlock::next_level( double tol , ModParam issueMod ,
+                               double rel )
 {
  if( f_level + 1 >= get_num_levels() )
   throw( std::logic_error( "HQPDistBlock::next_level: the current level is "
@@ -523,11 +524,11 @@ void HQPDistBlock::next_level( double tol , ModParam issueMod )
    }
 
  for( Index r = 0 ; r < f_R ; ++r )
-  get_robot( r )->next_level( tol , issueMod );
+  get_robot( r )->next_level( tol , issueMod , rel );
 
  // the coupling rows of kBenders are moved as an HQPBlock moves its own
  if( f_struct == kBenders ) {
-  set_coupling_state( f_level , HQPBlock::kFixed , tol , issueMod );
+  set_coupling_state( f_level , HQPBlock::kFixed , tol , issueMod , rel );
   set_coupling_state( f_level + 1 , HQPBlock::kFree , 0 , issueMod );
   set_coupling_in_objective( f_level + 1 , true , issueMod );
   }
@@ -1252,7 +1253,8 @@ Block::Index HQPDistBlock::level_of( bool eq , Index i ) const
 /*--------------------------------------------------------------------------*/
 
 void HQPDistBlock::set_coupling_state( Index p , HQPBlock::level_state st ,
-                                       double tol , ModParam issueMod )
+                                       double tol , ModParam issueMod ,
+                                       double rel )
 {
  if( ( v_cpl_state[ p ] == st ) && ( st != HQPBlock::kFixed ) )
   return;
@@ -1274,7 +1276,8 @@ void HQPDistBlock::set_coupling_state( Index p , HQPBlock::level_state st ,
     double val = 0;
     if( st == HQPBlock::kFixed )
      val = eq ? v[ i - f_central.get_eq_start( p ) ]
-              : w[ i - f_central.get_ineq_start( p ) ] + tol;
+              : ( 1 + rel ) * w[ i - f_central.get_ineq_start( p ) ]
+                + tol;
     if( var.is_fixed() )
      var.is_fixed( false , issueMod );
     var.set_value( val );

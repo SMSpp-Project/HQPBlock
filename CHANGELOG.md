@@ -7,7 +7,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `HQPDAQPSolver`, built if DAQP is found with `daqp_set_soft_weights()`:
+  it solves the whole hierarchy of an `HQPBlock` with linear hard rows
+  level by level on one workspace of DAQP, as `daqp_hiqp()` does, keeps it
+  from a `compute()` to the next one, forms again only the rows whose
+  coefficients have changed and starts each level from its rows in the
+  previous working set (`intWarmStart`); its results are those of an
+  `HQPSolver` with `intProxCenter` 0, with the same solution at every level
+  (the slack of an equality row is fixed on both sides, not only on the
+  violated one as in `daqp_hiqp()`)
+- `HQPBlockMod`, the physical `Modification` that an `HQPBlock` issues
+  when the data of its linear rows change (`set_A()`, `set_b()`,
+  `set_hard_C()`, ...), whatever its abstract representation, which may
+  not show the change (no abstract constraints, lazy hard rows not in the
+  model)
+- the linear hard inequality rows of an `HQPBlock` can be lazy (bit 2 of
+  the `static_constraints` `Configuration`, which can also be a
+  `SimpleConfiguration< std::pair< int , int > >` giving how many rows at
+  most enter at a time): `generate_dynamic_constraints()` adds to the new
+  dynamic group `"hard_lazy"` the rows that the current `x` violates, the
+  most violated first, `is_feasible()` checks the others on the data, and
+  `set_hard_C()` and `set_hard_d()` remove them all; with bit 4 too, the
+  rows with a single nonzero are rather bounds, the `BoxConstraint` of the
+  static group `"hard_bounds"`, always in the model
+- `dblSlackRelTol` of `HQPSolver`, and the argument `rel` of `next_level()`
+  of `HQPLevelBlock`, `HQPBlock` and `HQPDistBlock`: the slacks of a level
+  are fixed at `1 + rel` times their values, plus the absolute tolerance,
+  so that the next levels keep it within a fraction of its excess, whatever
+  its scale
+- `intIncremental` and `intRankQR` of `HQPStageSolver`, 1 by default: a
+  subproblem writes anew only the stages whose rows of the working set or
+  violated tasks have changed and recomputes the Riccati recursion only
+  from the last stage whose data have changed down to stage 0 (nothing if
+  none has, also from a `compute()` to the next one), with the same result
+  bit by bit, and the rank decisions of the recursion are taken by QR
+  factorizations with column pivoting, with a singular value decomposition
+  only where the QR factorization cannot prove the rank that the singular
+  values give; `get_stage_steps()`, `get_num_qr()` and `get_num_svd()`
+  count them, and the log of a `compute()` prints them
+- `vstrInnerCfg` and `vintLevelBSCfg` of `HQPSolver`: the inner Solver of
+  level `p` is taken from the `BlockSolverConfig` of the filename
+  `vstrInnerCfg[ vintLevelBSCfg[ p ] ]`, that of `strInnerBSC` if there is
+  none, and with `intOneInner` there is one inner Solver for each
+  `BlockSolverConfig`; with both empty nothing changes
+- the lifted formulation of the nonlinear hard rows of an `HQPBlock`
+  (bits 1, 2 and 4 of the new `static_variables` `Configuration`, for the
+  sum-exp, the p-norm and the quadratic rows with diagonal `Q`): a
+  non-negative auxiliary column for each term in the static group
+  `"lift"`, the row linear in them in the static group `"hard_lift"`, and
+  the cuts of each term separately, which stay valid when the data change
+- the initial cuts of the nonlinear hard rows (`static_constraints` as a
+  `SimpleConfiguration< std::vector< int > >`, its third element `h`), a
+  small outer approximation at a reference point that never ages
+- `dynamic_constraints` as a `SimpleConfiguration< std::vector< double > >`
+  with the tolerance, the bits, the number of cuts of a row at each call to
+  `generate_dynamic_constraints()` (the most violated terms of a lifted row,
+  the cut at the current `x` too for one in the space of `x`) and the
+  number of consecutive calls after which an inactive cut is removed (0,
+  the default, none)
+- `cut_rows_hold()` of `HQPBlock`, whether the rows imposed by separation
+  (the nonlinear ones by cuts, the lazy linear ones) hold at the current
+  `x` within the tolerance of the separation, a violated row whose cuts at
+  that `x` are all in the model holding
+
 ### Changed
+
+- a level of `HQPSolver` that its inner Solver ends with `kOK` while a row
+  of the `HQPBlock` imposed by separation is violated (the loop of solves
+  stopped by its cap on the passes) ends with `kStopIter` rather than `kOK`
 
 - the makefiles give the shared library of the module by default, a DLL on
   Windows, as CMake does, and its objects with `SMSppSTATIC` [see
@@ -21,6 +90,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compiler [see `SMSppModule.cmake` of SMS++]; CMake 3.24 or later is needed
 
 ### Fixed
+
+- `tools/trots2nc4.py` reads a sparse matrix of zeros, which MATLAB stores
+  without its data, weights 1 the maximum of a structure that gets no
+  dose, and takes 0 as the sufficient value of a minimized gEUD that has
+  none, as for the maximum of nonnegative doses (e.g., the case
+  Head-and-Neck_05); a quadratic matrix whose smallest eigenvalue is below 0
+  only by the rounding of the data (at most 1e-6 times the largest one, the
+  smoothing terms of TROTS, singular, by some -1e-8) gets the diagonal
+  shifted by twice that, so that MOSEK takes it
 
 - `HQPSolver` with `intLevelScale` takes the value of each level from its
   `Objective` at the solution of the inner Solver rather than from the

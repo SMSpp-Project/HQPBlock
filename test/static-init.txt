@@ -1,0 +1,21 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - static-init.txt - - - - - - - - - - - - - - -
+#
+# The static_constraints of an HQPBlock whose quadratic hard rows are
+# imposed by cuts and whose nonlinear hard rows start with initial cuts
+# [see HQPBlock::generate_abstract_constraints()], which the unit test
+# gives to one.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<std::vector<int>>  # exact type
+
+3  # the number of elements in the vector
+1  # bit 1: the quadratic hard rows as cuts
+0  # all the violated lazy rows at each call (none here)
+8  # the initial cuts, 8 points on a circle
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - END static-init.txt - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

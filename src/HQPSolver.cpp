@@ -71,6 +71,8 @@ HQPSolver::~HQPSolver()
 {
  drop_inner();
  delete f_bsc;
+ for( auto el : v_Cfg )
+  delete el;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -91,7 +93,7 @@ void HQPSolver::set_Block( Block * block )
  v_val.clear();
  f_status = kUnEval;
 
- if( f_Block && f_bsc )
+ if( f_Block )
   create_inner();
  }
 
@@ -124,14 +126,14 @@ void HQPSolver::set_par( idx_type par , int value )
 
 void HQPSolver::set_par( idx_type par , double value )
 {
- if( par != dblSlackTol ) {
+ if( ( par != dblSlackTol ) && ( par != dblSlackRelTol ) ) {
   Solver::set_par( par , value );
   return;
   }
  if( ! ( value >= 0 ) )
-  throw( std::invalid_argument( "HQPSolver::set_par: negative "
-                                "dblSlackTol" ) );
- f_tol = value;
+  throw( std::invalid_argument( "HQPSolver::set_par: negative " +
+                                dbl_par_idx2str( par ) ) );
+ ( par == dblSlackTol ? f_tol : f_rel ) = value;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -159,7 +161,57 @@ void HQPSolver::set_par( idx_type par , std::string && value )
  f_bsc = cfg;
  f_bsc_name = std::move( value );
 
- if( f_Block && f_bsc )
+ if( f_Block )
+  create_inner();
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void HQPSolver::set_par( idx_type par , std::vector< int > && value )
+{
+ if( par != vintLevelBSCfg ) {
+  Solver::set_par( par , std::move( value ) );
+  return;
+  }
+
+ if( value == v_LevelBSCfg )  // the inner Solvers keep their state
+  return;
+
+ drop_inner();
+ v_LevelBSCfg = std::move( value );
+
+ if( f_Block )
+  create_inner();
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void HQPSolver::set_par( idx_type par , std::vector< std::string > && value )
+{
+ if( par != vstrInnerCfg ) {
+  Solver::set_par( par , std::move( value ) );
+  return;
+  }
+
+ if( value == v_FCfg )  // the inner Solvers keep their state
+  return;
+
+ std::vector< Configuration * > cfg( value.size() , nullptr );
+ for( Index i = 0 ; i < cfg.size() ; ++i )
+  if( ! ( cfg[ i ] = Configuration::deserialize( value[ i ] ) ) ) {
+   for( auto el : cfg )
+    delete el;
+   throw( std::invalid_argument( "HQPSolver::set_par: unable to create a "
+                                 "Configuration out of " + value[ i ] ) );
+   }
+
+ drop_inner();
+ for( auto el : v_Cfg )
+  delete el;
+ v_Cfg = std::move( cfg );
+ v_FCfg = std::move( value );
+
+ if( f_Block )
   create_inner();
  }
 
@@ -221,12 +273,29 @@ int HQPSolver::compute( bool changedvars )
  for( Index p = 0 ; p < P ; ++p ) {
   // the inner Solver of a level is created the first time the level is
   // solved, and it loads the HQPBlock as it is then; with intOneInner,
-  // that of level 0 solves them all
-  const Index k = f_one ? 0 : p;
-  if( v_inner.size() <= k )
-   v_inner.push_back( new_inner() );
+  // that of the first level with the same BlockSolverConfig solves all
+  // the levels that have it
+  Index k = p;
+  if( f_one ) {
+   const int c = level_BSCfg( p );
+   k = 0;
+   while( level_BSCfg( k ) != c )
+    ++k;
+   }
+  if( v_inner.size() <= p )
+   v_inner.resize( p + 1 , nullptr );
+  if( ! v_inner[ k ] )
+   v_inner[ k ] = new_inner( k );
 
   auto inner = v_inner[ k ];
+  if( ! inner ) {
+   v_stat.push_back( kError );
+   f_status = kError;
+   if( f_log && verb )
+    *f_log << "HQPSolver: level " << p << " has no inner Solver"
+           << std::endl;
+   break;
+   }
 
   // the scale of the level, from the value of its Objective (the slacks
   // and the regularization) in the previous compute(), computed at the
@@ -281,6 +350,18 @@ int HQPSolver::compute( bool changedvars )
 
   lock_block();
   inner->get_var_solution();
+
+  // a loop of cuts stopped before the cuts converged is no solution
+  auto hq = dynamic_cast< HQPBlock * >( hb );
+  if( hq && ( st == kOK ) && ( ! hq->cut_rows_hold() ) ) {
+   v_stat.back() = st = kStopIter;
+   if( f_status == kOK )
+    f_status = kStopIter;
+   if( f_log && verb )
+    *f_log << "HQPSolver: level " << p << ": the cuts of the nonlinear "
+           << "hard rows have not converged" << std::endl;
+   }
+
   if( f_scale )
    v_obj.push_back( objective_value( hb ) / scale );
 
@@ -299,7 +380,7 @@ int HQPSolver::compute( bool changedvars )
   if( p + 1 < P ) {
    if( f_prox )
     hb->set_center( x );
-   hb->next_level( f_tol );
+   hb->next_level( f_tol , eModBlck , f_rel );
    }
   v_xl.push_back( std::move( x ) );
   unlock_block();
@@ -344,16 +425,30 @@ void HQPSolver::create_inner( void )
  }
 
 /*--------------------------------------------------------------------------*/
-// the first Solver of the BlockSolverConfig that is in the factory, with its
-// ComputeConfig (if any), attached to the Block; nullptr if there is none
 
-Solver * HQPSolver::new_inner( void )
+int HQPSolver::level_BSCfg( Index p ) const
 {
- if( ! ( f_Block && f_bsc ) )
+ if( ( p < v_LevelBSCfg.size() ) && ( v_LevelBSCfg[ p ] >= 0 ) &&
+     ( v_LevelBSCfg[ p ] < int( v_Cfg.size() ) ) )
+  if( dynamic_cast< BlockSolverConfig * >( v_Cfg[ v_LevelBSCfg[ p ] ] ) )
+   return( v_LevelBSCfg[ p ] );
+ return( -1 );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the first Solver of the BlockSolverConfig of level p that is in the
+// factory, with its ComputeConfig (if any), attached to the Block; nullptr
+// if there is none
+
+Solver * HQPSolver::new_inner( Index p )
+{
+ const int k = level_BSCfg( p );
+ auto bsc = k < 0 ? f_bsc : static_cast< BlockSolverConfig * >( v_Cfg[ k ] );
+ if( ! ( f_Block && bsc ) )
   return( nullptr );
 
- const auto & names = f_bsc->get_SolverNames();
- const auto & cfgs = f_bsc->get_SolverConfigs();
+ const auto & names = bsc->get_SolverNames();
+ const auto & cfgs = bsc->get_SolverConfigs();
  for( Index i = 0 ; i < names.size() ; ++i ) {
   if( ! Solver::has_Solver( names[ i ] ) )
    continue;
@@ -375,6 +470,8 @@ Solver * HQPSolver::new_inner( void )
 void HQPSolver::drop_inner( void )
 {
  for( auto s : v_inner ) {
+  if( ! s )
+   continue;
   s->set_Block( nullptr );
   delete s;
   }

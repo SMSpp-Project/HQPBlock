@@ -1,0 +1,17 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - static-lift.txt - - - - - - - - - - - - - - -
+#
+# The static_variables of an HQPBlock whose nonlinear hard rows are in the
+# lifted formulation, one auxiliary column for each term [see
+# HQPBlock::generate_abstract_variables()], which the unit test gives to
+# one.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<int>  # exact type of the Configuration object
+7  # bits 1, 2 and 4: the sum-exp, p-norm and diagonal quadratic rows
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - END static-lift.txt - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

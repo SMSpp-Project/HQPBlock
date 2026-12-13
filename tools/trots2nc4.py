@@ -20,22 +20,24 @@
 #    row and an LTCP one a sum-exp hard row, and such an objective f gets a   #
 #    column t with the hard row f - t <= 0, which needs a sufficient value.   #
 #    Each linear objective of more than one row gets a column t, bounding it  #
-#    by hard rows, which also are the constraints and x >= 0, and the         #
-#    objectives of the k-th priority are the inequality tasks of level k - 1, #
-#    t <= s (t >= s for a maximized minimum) with s the sufficient value (0   #
-#    if there is none for a minimized maximum of nonnegative doses, the task  #
-#    then weighted by the inverse of the largest 1-norm of its rows, e.g.,    #
-#    the mean of the weights rather than their sum, whose square is out of    #
-#    scale), so that each level minimizes the squared excess over s of its    #
-#    objectives and keeps those of the higher ones at their optimal values;   #
-#    with --soft, the hard rows are rather the inequality tasks of a level 0, #
-#    and the objectives of the k-th priority those of level k. The solution   #
-#    of TROTS (solutionX), with each t at its least value, is written in the  #
-#    group HQPPoint (variable X, NumVar), which HQPBlock ignores. With        #
-#    --weighted, the weighted sum of the objectives of the case (structure    #
-#    problem, whose optimum solutionX is) is rather written as the Linear     #
-#    Program of an AbstractBlock in the MPS format, its value at the solution #
-#    of TROTS in HQPPoint (variable Value).                                   #
+#    by hard rows (and t >= 0 for a maximum of nonnegative doses, implied but #
+#    a bound when the others are lazy, see HQPBlock), which also are the      #
+#    constraints and x >= 0, and the objectives of the k-th priority are the  #
+#    inequality tasks of level k - 1, t <= s (t >= s for a maximized minimum) #
+#    with s the sufficient value (0 if there is none for a minimized gEUD or  #
+#    maximum of nonnegative doses, the latter task then weighted by the       #
+#    inverse of the largest 1-norm of its rows, e.g., the mean of the weights #
+#    rather than their sum, whose square is out of scale), so that each level #
+#    minimizes the squared excess over s of its objectives and keeps those of #
+#    the higher ones at their optimal values; with --soft, the hard rows are  #
+#    rather the inequality tasks of a level 0, and the objectives of the k-th #
+#    priority those of level k. The solution of TROTS (solutionX), with each  #
+#    t at its least value, is written in the group HQPPoint (variable X,      #
+#    NumVar), which HQPBlock ignores. With --weighted, the weighted sum of    #
+#    the objectives of the case (structure problem, whose optimum solutionX   #
+#    is) is rather written as the Linear Program of an AbstractBlock in the   #
+#    MPS format, its value at the solution of TROTS in HQPPoint (variable     #
+#    Value).                                                                  #
 #                                                                             #
 #    Usage: trots2nc4.py [--eps <e>] [--soft | --weighted] <case.mat>         #
 #                        <out.nc4>                                            #
@@ -72,8 +74,11 @@ def matrix(f, i):
     if isinstance(o, h5py.Group):
         m = int(o.attrs['MATLAB_sparse'])
         jc = o['jc'][()]
-        A = sp.csc_matrix((o['data'][()], o['ir'][()], jc),
-                          shape=(m, len(jc) - 1)).tocsr()
+        if 'data' in o:
+            A = sp.csc_matrix((o['data'][()], o['ir'][()], jc),
+                              shape=(m, len(jc) - 1)).tocsr()
+        else:  # all zero: MATLAB writes no data and no ir
+            A = sp.csr_matrix((m, len(jc) - 1))
     else:  # dense, stored transposed
         a = np.asarray(o[()], dtype=float)
         A = sp.csr_matrix(a.T if a.ndim == 2 else a.reshape(1, -1))
@@ -85,8 +90,24 @@ def matrix(f, i):
 
 def pad(Q, N):
     """the symmetric part (Q + Q') / 2 of the square matrix Q, which gives
-    the same 1/2 x' Q x, widened to N x N with zeros"""
-    Q = sp.coo_matrix((Q + Q.T) / 2)
+    the same 1/2 x' Q x, widened to N x N with zeros; a smallest eigenvalue
+    below 0 by at most 1e-6 times the largest one, the rounding of the
+    single-precision data of a singular Q (e.g., the smoothing terms, whose
+    Q has the constant vector in its kernel), is moved to its opposite by a
+    shift of the diagonal on the support, which a solver that checks the
+    convexity (MOSEK) would otherwise refuse"""
+    Q = sp.csr_matrix((Q + Q.T) / 2)
+    s = np.flatnonzero(abs(Q).sum(axis=1))
+    if s.size:
+        e = np.linalg.eigvalsh(Q[s][:, s].toarray())
+        if e[0] < 0:
+            if -e[0] > 1e-6 * max(e[-1], 0):
+                raise ValueError(f'a quadratic matrix has the eigenvalue '
+                                 f'{e[0]}, not positive semidefinite')
+            d = np.zeros(Q.shape[0])
+            d[s] = -2 * e[0]
+            Q = Q + sp.diags(d)
+    Q = sp.coo_matrix(Q)
     return sp.csr_matrix((Q.data, (Q.row, Q.col)), shape=(N, N))
 
 
@@ -357,6 +378,11 @@ def main():
         sg = 1.0 if e['max'] else -1.0
         C0.append(sg * rows(A, e['t'], -1.0))
         d0.append(-sg * b)
+        # the maximum of nonnegative doses is nonnegative: -t <= 0, implied
+        # but a bound on t for a model where the rows above are lazy
+        if e['max'] and A.min() >= 0 and b.min() >= 0:
+            C0.append(rows(sp.csr_matrix((1, n)), e['t'], -1.0))
+            d0.append(np.zeros(1))
     C = [sp.vstack(C0, format='csr')]
     d = [np.concatenate(d0)]
     w = [np.ones(C[0].shape[0])]
@@ -370,12 +396,14 @@ def main():
             wg = 1.0
             if s is None:
                 A, b = mats[e['data']]
-                if (e['quad'] or e['conic'] or not e['max'] or
+                if (e['quad'] or e['kind'] == 'ltcp' or not e['max'] or
                         A.min() < 0 or b.min() < 0):
                     raise ValueError(f'{a.mat}: "{e["name"]}" has no '
                                      f'sufficient value')
                 s = 0.0
-                wg = 1.0 / max(abs(A).sum(axis=1).max(), 1e-300)
+                big = abs(A).sum(axis=1).max()
+                if not e['conic'] and big > 0:  # no dose: weight 1
+                    wg = 1.0 / big
             wk.append(np.full(1 if e['t'] is not None else
                               mats[e['data']][0].shape[0], wg))
             if e['t'] is None:

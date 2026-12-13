@@ -14,10 +14,14 @@
 #           $(SMS++INC)  = the -I$( core SMS++ directory )                   #
 #           $(SMS++OBJ)  = the libSMS++ library itself                       #
 #           $(HQPBkSDR)  = the directory where the source is                 #
+#           $(libDAQPINC) = the -I$( DAQP library ), if DAQP is installed    #
 #                                                                            #
 #   Output: $(HQPBkOBJ)  = the final object(s) / library                     #
 #           $(HQPBkH)    = the .h files to include                           #
 #           $(HQPBkINC)  = the -I$( source directory )                       #
+#                                                                            #
+#   HQPDAQPSolver is built only if DAQP, with the weights of its soft        #
+#   constraints, is installed in $(DAQP_ROOT) [see extlib/makefile-libDAQP]. #
 #                                                                            #
 #                             Antonio Frangioni                              #
 #                         Dipartimento di Informatica                        #
@@ -35,6 +39,17 @@ HQPBkINC = -I$(HQPBkSDR)/include
 HQPBkH   = $(HQPBkSDR)/include/HQPBlock.h \
 	$(HQPBkSDR)/include/HQPDistBlock.h $(HQPBkSDR)/include/HQPSolver.h \
 	$(HQPBkSDR)/include/HQPStageSolver.h
+
+# non-empty if and only if DAQP is installed in $(DAQP_ROOT), which is set by
+# extlib/makefile-libDAQP, and has daqp_set_soft_weights()
+HQPBkDAQP := $(wildcard $(subst $\",,$(DAQP_ROOT))/include/daqp/api.h)
+ifneq ($(HQPBkDAQP),)
+    HQPBkDAQP := $(shell grep -l daqp_set_soft_weights "$(HQPBkDAQP)")
+endif
+ifneq ($(HQPBkDAQP),)
+    HQPBkOBJ += $(HQPBkSDR)/obj/HQPDAQPSolver.o
+    HQPBkH += $(HQPBkSDR)/include/HQPDAQPSolver.h
+endif
 
 # the C++20 module [see makefile-mod of SMS++] - - - - - - - - - - - - - - -
 # the prefixes of the modules of the dependencies (e.g., UCBck) go in place
@@ -72,5 +87,13 @@ $(HQPBkSDR)/obj/HQPStageSolver.o: $(HQPBkSDR)/src/HQPStageSolver.cpp \
 	$(SMS++H) $(SMS++OBJ)
 	$(CC) -c $(HQPBkSDR)/src/HQPStageSolver.cpp -o $@ \
 	$(HQPBkINC) $(SMS++INC) $(SW)
+
+ifneq ($(HQPBkDAQP),)
+$(HQPBkSDR)/obj/HQPDAQPSolver.o: $(HQPBkSDR)/src/HQPDAQPSolver.cpp \
+	$(HQPBkSDR)/include/HQPDAQPSolver.h $(HQPBkSDR)/include/HQPSolver.h \
+	$(HQPBkSDR)/include/HQPBlock.h $(SMS++H) $(SMS++OBJ)
+	$(CC) -c $(HQPBkSDR)/src/HQPDAQPSolver.cpp -o $@ \
+	$(HQPBkINC) $(SMS++INC) $(libDAQPINC) $(SW)
+endif
 
 ########################## End of makefile ###################################

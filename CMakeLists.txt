@@ -45,11 +45,34 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 # See: https://cmake.org/cmake/help/latest/variable/CMAKE_BUILD_TYPE.html
 include(BuildType)
 
+# An option is an ON/OFF user-settable cache variable
+option(HQPBlock_USE_DAQP
+        "Whether HQPBlock will build HQPDAQPSolver on DAQP or not." ON)
+
 # ----- Requirements -------------------------------------------------------- #
 # If it's not being called by the umbrella, we need to
 # look for the system-installed libraries.
 if (NOT hasParent)
     find_package(SMS++ REQUIRED)
+endif ()
+
+if (HQPBlock_USE_DAQP)
+    # Needed for HQPDAQPSolver, which also needs the weights of the soft
+    # constraints of DAQP, i.e., daqp_set_soft_weights() in its api.h
+    find_package(DAQP)
+    if (DAQP_FOUND)
+        file(STRINGS "${DAQP_INCLUDE_DIR}/daqp/api.h" _DAQP_weights
+             REGEX "int[ \t]+daqp_set_soft_weights[ \t]*\\(")
+        if (NOT _DAQP_weights)
+            message(STATUS "DAQP has no daqp_set_soft_weights(), "
+                    "HQPDAQPSolver is not built")
+            set(DAQP_FOUND FALSE)
+        endif ()
+        unset(_DAQP_weights)
+    endif ()
+    if (NOT DAQP_FOUND)
+        set(HQPBlock_USE_DAQP OFF)
+    endif ()
 endif ()
 
 # ----- Configuration header ------------------------------------------------ #
@@ -98,6 +121,9 @@ target_sources(${modName} PRIVATE
         src/HQPDistBlock.cpp
         src/HQPSolver.cpp
         src/HQPStageSolver.cpp)
+if (HQPBlock_USE_DAQP)
+    target_sources(${modName} PRIVATE src/HQPDAQPSolver.cpp)
+endif ()
 
 # When using target_include_directories(), PUBLIC means that any targets
 # that link to this target also need that include directory.
@@ -121,6 +147,9 @@ target_include_directories(
 # library, INTERFACE means they will be linked only to the targets that depend
 # on this library.
 target_link_libraries(${modName} PUBLIC ${modNamespace}::SMS++)
+if (HQPBlock_USE_DAQP)
+    target_link_libraries(${modName} PRIVATE DAQP::DAQP)
+endif ()
 
 # This alias is defined so that executables in this same project can use
 # the library with this notation.
@@ -173,6 +202,12 @@ if (SMSpp_BUILD_MODULE)
     unset(_def)
     target_link_libraries(${modName}_module PUBLIC $<LINK_ONLY:${modName}>
             ${modNamespace}::SMS++_module)
+    # the interface takes HQPDAQPSolver only if it is in the library [see
+    # the #if in src/HQPBlock.cppm]
+    if (HQPBlock_USE_DAQP)
+        target_compile_definitions(${modName}_module PRIVATE
+                HQPBlock_MODULE_DAQP)
+    endif ()
     add_library(${modNamespace}::${modName}_module ALIAS ${modName}_module)
 endif ()
 
@@ -288,9 +323,15 @@ if (SMSpp_BUILD_MODULE)
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${modNamespace}/modules)
 endif ()
 
-# Install the headers
-install(DIRECTORY include/
-        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${modNamespace})
+# Install the headers, that of HQPDAQPSolver only if it is built
+if (HQPBlock_USE_DAQP)
+    install(DIRECTORY include/
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${modNamespace})
+else ()
+    install(DIRECTORY include/
+            DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${modNamespace}
+            PATTERN "HQPDAQPSolver.h" EXCLUDE)
+endif ()
 
 # Install the auto-generated configuration header (see above).
 install(FILES ${PROJECT_BINARY_DIR}/${modName}Config.h
@@ -321,6 +362,12 @@ configure_package_config_file(
 install(FILES
         ${CMAKE_CURRENT_BINARY_DIR}/${modName}Config.cmake
         ${CMAKE_CURRENT_BINARY_DIR}/${modName}ConfigVersion.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${modName})
+
+# Shipping custom find modules should not be encouraged because third
+# party developers should provide for them.
+file(GLOB findMods ${CMAKE_CURRENT_LIST_DIR}/cmake/Find*)
+install(FILES ${findMods}
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/${modName})
 
 # Install the README and LICENSE files.

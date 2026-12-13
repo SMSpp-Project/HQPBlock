@@ -23,7 +23,14 @@ d_h`, which belong to no level and have no slack, i.e., every level is
 solved on the set they define (e.g., the bounds on `x`), and convex
 nonlinear ones: quadratic ones, with a `QuadFunction` or, as the sums of
 exponentials and the p-norms, by the linear cuts of an outer approximation
-that the Block separates at the current `x`.
+that the Block separates at the current `x`, possibly in the lifted
+formulation, with an auxiliary column for each term of a row and the cuts
+of each term separately, from a few initial cuts and several cuts at a
+time, and removing those that stay inactive. The linear hard inequality
+rows can also be lazy, i.e., each one enters the model only once the
+current `x` violates it, the most violated first, which pays when they are
+many and few of them are active at the optimum (e.g., the dose of each
+voxel below the maximum of its structure in a case of TROTS).
 
 The classical approach solves each level in the null space of the equality
 tasks of the higher ones, and therefore it faces a different QP at each
@@ -45,7 +52,10 @@ inner Solver of a level starts from its solution of the same level in the
 previous step. The inner Solver is any Solver of convex QPs with linear
 constraints (in practice a :MILPSolver, such as `DAQPMILPSolver` or
 `MOSEKMILPSolver`), taken from the factory by its name in the
-`BlockSolverConfig` given by the parameter `strInnerBSC`. With
+`BlockSolverConfig` given by the parameter `strInnerBSC`, or by the one of
+the filenames of `vstrInnerCfg` that `vintLevelBSCfg` gives to the level
+(e.g., DAQP on the small levels and Gurobi on a large one, or
+`HQPStageSolver` only on the levels where it applies). With
 `intProxCenter` the center of the regularization follows the solution of the
 previous level, and each level is then the problem of the null-space
 approach with a regularized step. With `intRelaxLower` (the default)
@@ -60,6 +70,21 @@ practice (e.g., a decomposition, on levels of values of 1e-6) see a level
 of value about 1. All that `HQPSolver` uses of the Block is in the
 interface `HQPLevelBlock`, which `HQPBlock` implements and so does
 `HQPDistBlock`.
+
+`HQPDAQPSolver`, built if [DAQP](https://github.com/darnstrom/daqp) is
+found with the weights of its soft constraints (`daqp_set_soft_weights()`),
+solves instead the whole hierarchy of an `HQPBlock` with linear hard rows by
+the hierarchical mode of DAQP, which minimizes the violation of each level
+in turn with those of the previous ones fixed; the regularization is
+centered at 0, as `intProxCenter` 0 of `HQPSolver`. It keeps the workspace
+of DAQP from a `compute()` to the next one: the right-hand sides are read
+anew, only the rows whose coefficients have changed, which the `HQPBlock`
+tells by an `HQPBlockMod`, are formed again, and each level starts from
+its rows in the previous working set (`intWarmStart`). Its results are
+those of `HQPSolver`, with the solution of the whole hierarchy as that of
+every level, and no duals. The levels are solved as in `daqp_hiqp()` but
+for the slack of an equality row, which is fixed on both sides, as
+`HQPSolver` does, rather than only on the side it violates.
 
 `HQPDistBlock` is the same hierarchy with its variables split among owners,
 e.g., the robots of a multi-robot Model Predictive Control, so that it can
@@ -104,7 +129,11 @@ constraints-to-go, whose rank-revealing reductions allow dependent rows,
 in a time linear in `N`. It keeps its working set from a solve to the next
 one, e.g., the same level in the next step of a Model Predictive Control,
 and computes the dynamics again only when the coefficients of some row
-change. It needs only Eigen.
+change; a subproblem recomputes the recursion only from the last stage
+whose rows or violated tasks have changed down to stage 0
+(`intIncremental`), and its rank decisions are taken by QR factorizations
+with column pivoting, with a singular value decomposition only where these
+cannot prove the rank (`intRankQR`). It needs only Eigen.
 
 An `HQPBlock` is serialized into and deserialized out of netCDF, with the
 rows in compressed sparse row form and the stage structure, if any, in the
@@ -167,7 +196,11 @@ follows is about building the module yourself.
 - The [SMS++ core library](https://gitlab.com/smspp/smspp) and its
   requirements.
 - To use `HQPSolver`, a module providing its inner Solver, typically
-  [MILPSolver](https://gitlab.com/smspp/milpsolver). The instances of
+  [MILPSolver](https://gitlab.com/smspp/milpsolver).
+- Optionally, for `HQPDAQPSolver`, [DAQP](https://github.com/darnstrom/daqp)
+  with `daqp_set_soft_weights()`, found in `DAQP_ROOT` (CMake, which
+  skips it with `-DHQPBlock_USE_DAQP=OFF`) or in the `DAQP_ROOT` of
+  `extlib/makefile-paths` (makefiles). The instances of
   `data/nc4` are downloaded from the GitLab Package Registry by the system
   tests that read them.
 - For the tools, Python with numpy and netCDF4 (`tools/npz2nc4.py`), and
