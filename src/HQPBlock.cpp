@@ -33,6 +33,8 @@
 
 #include <set>
 
+#include <Eigen/Eigenvalues>
+
 #include "ColVariableSolution.h"
 
 #include "SMSnetCDF.h"
@@ -499,6 +501,100 @@ bool diagonal( const SpMat & Q , std::vector< HQPBlock::Index > & J )
  }
 
 /*--------------------------------------------------------------------------*/
+// the bits of a static_constraints Configuration, of any of its shapes [see
+// HQPBlock::generate_abstract_constraints()], 0 if it is none of them
+
+int static_bits( Configuration * c )
+{
+ if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( c ) )
+  return( sci->f_value );
+ if( auto scp = dynamic_cast< SimpleConfiguration< std::pair< int , int > >
+                              * >( c ) )
+  return( scp->f_value.first );
+ if( auto scv = dynamic_cast< SimpleConfiguration< std::vector< int > > * >(
+                                                                        c ) )
+  return( scv->f_value.empty() ? 0 : scv->f_value[ 0 ] );
+ return( 0 );
+ }
+
+/*--------------------------------------------------------------------------*/
+// in Lt the r x n matrix L' with L L' = Q, Q being given by its lower
+// triangle, on the columns of the entries of Q: the square roots of the
+// diagonal if Q is diagonal, otherwise sqrt( lambda ) v' for each
+// eigenpair of Q on those columns with lambda > delta lambda_max; false if
+// some eigenvalue (or entry of a diagonal Q) is below - delta lambda_max,
+// i.e., if Q is not positive semidefinite
+
+bool quad_factor( const SpMat & Q , SpMat & Lt )
+{
+ constexpr double delta = 1e-6;
+ const Eigen::Index n = Q.cols();
+ std::vector< Eigen::Triplet< double > > trp;
+ Eigen::Index r = 0;
+ std::vector< HQPBlock::Index > J;
+ if( diagonal( Q , J ) ) {
+  double lmax = 0;
+  for( auto j : J )
+   lmax = std::max( lmax , Q.coeff( j , j ) );
+  for( auto j : J ) {
+   const double q = Q.coeff( j , j );
+   if( q < - delta * lmax )
+    return( false );
+   if( q > delta * lmax )
+    trp.emplace_back( r++ , j , std::sqrt( q ) );
+   }
+  Lt.resize( r , n );
+  Lt.setFromTriplets( trp.begin() , trp.end() );
+  Lt.makeCompressed();
+  return( true );
+  }
+
+ // the columns of the entries, and Q on them, dense and symmetric
+ std::vector< Eigen::Index > pos( n , -1 );
+ J.clear();
+ const auto col = [ & ]( Eigen::Index j ) {
+  if( pos[ j ] < 0 ) {
+   pos[ j ] = J.size();
+   J.push_back( j );
+   }
+  return( pos[ j ] );
+  };
+ for( Eigen::Index j = 0 ; j < Q.rows() ; ++j )
+  for( SpMat::InnerIterator it( Q , j ) ; it ; ++it ) {
+   col( j );
+   col( it.col() );
+   }
+ const Eigen::Index m = J.size();
+ Eigen::MatrixXd D = Eigen::MatrixXd::Zero( m , m );
+ for( Eigen::Index j = 0 ; j < Q.rows() ; ++j )
+  for( SpMat::InnerIterator it( Q , j ) ; it ; ++it ) {
+   D( pos[ j ] , pos[ it.col() ] ) = it.value();
+   D( pos[ it.col() ] , pos[ j ] ) = it.value();
+   }
+
+ Eigen::SelfAdjointEigenSolver< Eigen::MatrixXd > es( D );
+ if( es.info() != Eigen::Success )
+  return( false );
+ const auto & lam = es.eigenvalues();  // in increasing order
+ const double lmax = std::max( 0.0 , lam( m - 1 ) );
+ if( lam( 0 ) < - delta * lmax )
+  return( false );
+ for( Eigen::Index h = m ; h-- > 0 ; ) {
+  if( ! ( lam( h ) > delta * lmax ) )
+   break;
+  const double s = std::sqrt( lam( h ) );
+  for( Eigen::Index q = 0 ; q < m ; ++q )
+   if( const double v = s * es.eigenvectors()( q , h ) ; v != 0 )
+    trp.emplace_back( r , J[ q ] , v );
+  ++r;
+  }
+ Lt.resize( r , n );
+ Lt.setFromTriplets( trp.begin() , trp.end() );
+ Lt.makeCompressed();
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
 
 }  // end( unnamed namespace )
 
@@ -941,6 +1037,27 @@ void HQPBlock::generate_abstract_variables( Configuration * stvv )
  if( ! f_n )
   return;
 
+ // the static_variables: the bits of the lifted rows, 1 sum-exp, 2 p-norm,
+ // 4 quadratic with diagonal Q; the bits 16 and 32 of the
+ // static_constraints of the BlockConfig: the sum-exp and the p-norm rows
+ // as cones, lifted too; all checked before anything is generated
+ if( ( ! stvv ) && f_BlockConfig )
+  stvv = f_BlockConfig->f_static_variables_Configuration;
+ int lift = 0;
+ if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) )
+  lift = sci->f_value;
+ const int cone = f_BlockConfig ?
+  ( static_bits( f_BlockConfig->f_static_constraints_Configuration ) & 48 )
+  : 0;
+ if( ( cone & 16 ) && ( lift & 1 ) )
+  throw( std::invalid_argument( "HQPBlock::generate_abstract_variables: "
+                                "the sum-exp hard rows both as cones (bit "
+                                "16) and as cuts (bit 1)" ) );
+ if( ( cone & 32 ) && ( lift & 2 ) )
+  throw( std::invalid_argument( "HQPBlock::generate_abstract_variables: "
+                                "the p-norm hard rows both as cones (bit "
+                                "32) and as cuts (bit 2)" ) );
+
  v_x = std::vector< ColVariable >( f_n );
  v_v = std::vector< ColVariable >( v_b.size() );
  v_w = std::vector< ColVariable >( v_d.size() );
@@ -965,13 +1082,8 @@ void HQPBlock::generate_abstract_variables( Configuration * stvv )
  add_static_variable( v_v , "v" );
  add_static_variable( v_w , "w" );
 
- // the static_variables: the bits of the lifted rows, 1 sum-exp, 2 p-norm,
- // 4 quadratic with diagonal Q
- if( ( ! stvv ) && f_BlockConfig )
-  stvv = f_BlockConfig->f_static_variables_Configuration;
- f_lift_bits = 0;
- if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stvv ) )
-  f_lift_bits = sci->f_value;
+ f_lift_bits = lift;
+ f_cone_bits = cone;
 
  const Index nnl = f_hard.eq.size() + f_hard.se.size() + f_hard.pn.size();
  v_lift_first.assign( nnl , Inf< Index >() );
@@ -987,17 +1099,17 @@ void HQPBlock::generate_abstract_variables( Configuration * stvv )
     v_lift_x[ nl_row( kQuadRow , i ) ] = std::move( J );
     }
    }
- if( f_lift_bits & 1 )
+ if( ( f_lift_bits & 1 ) || ( f_cone_bits & 16 ) )
   for( Index i = 0 ; i < f_hard.se.size() ; ++i )
-   if( f_hard.SE[ i ].rows() ) {
+   if( f_hard.SE[ i ].rows() || ( f_cone_bits & 16 ) ) {
     v_lift_first[ nl_row( kSumExpRow , i ) ] = na;
     na += f_hard.SE[ i ].rows();
     }
- if( f_lift_bits & 2 )
+ if( ( f_lift_bits & 2 ) || ( f_cone_bits & 32 ) )
   for( Index i = 0 ; i < f_hard.pn.size() ; ++i )
-   if( f_hard.PN[ i ].rows() ) {
+   if( f_hard.PN[ i ].rows() || ( f_cone_bits & 32 ) ) {
     v_lift_first[ nl_row( kPNormRow , i ) ] = na;
-    na += f_hard.PN[ i ].rows() + 1;  // the terms and t
+    na += get_lift_terms( kPNormRow , i ) + 1;  // the terms and t
     }
  v_aux = std::vector< ColVariable >( na );
  for( auto & a : v_aux )
@@ -1022,40 +1134,62 @@ void HQPBlock::generate_abstract_constraints( Configuration * stcc )
  generate_abstract_variables();
 
  // the static_constraints: bit 1 the quadratic hard rows are cuts, bit 2
- // the linear hard inequality rows are lazy, at most k added at a call
+ // the linear hard inequality rows are lazy, at most k added at a call,
+ // bits 8, 16 and 32 the nonlinear hard rows as cones
  if( ( ! stcc ) && f_BlockConfig )
   stcc = f_BlockConfig->f_static_constraints_Configuration;
- int bits = 0;
+ const int bits = static_bits( stcc );
  int ninit = 0;
  f_lazy_max = 0;
- if( auto sci = dynamic_cast< SimpleConfiguration< int > * >( stcc ) )
-  bits = sci->f_value;
+ if( auto scp = dynamic_cast< SimpleConfiguration< std::pair< int , int > >
+                              * >( stcc ) ) {
+  if( scp->f_value.second < 0 )
+   throw( std::invalid_argument( "HQPBlock::generate_abstract_constraints:"
+                                 " negative number of lazy rows" ) );
+  f_lazy_max = scp->f_value.second;
+  }
  else
-  if( auto scp = dynamic_cast< SimpleConfiguration< std::pair< int , int > >
+  if( auto scv = dynamic_cast< SimpleConfiguration< std::vector< int > >
                                * >( stcc ) ) {
-   bits = scp->f_value.first;
-   if( scp->f_value.second < 0 )
-    throw( std::invalid_argument( "HQPBlock::generate_abstract_constraints:"
-                                  " negative number of lazy rows" ) );
-   f_lazy_max = scp->f_value.second;
+   const auto & v = scv->f_value;
+   if( ( v.size() > 1 ) && ( v[ 1 ] < 0 ) )
+    throw( std::invalid_argument( "HQPBlock::generate_abstract_constraints"
+                                  ": negative number of lazy rows" ) );
+   if( ( v.size() > 2 ) && ( v[ 2 ] < 0 ) )
+    throw( std::invalid_argument( "HQPBlock::generate_abstract_constraints"
+                                  ": negative number of initial cuts" ) );
+   if( v.size() > 1 )
+    f_lazy_max = v[ 1 ];
+   if( v.size() > 2 )
+    ninit = v[ 2 ];
    }
-  else
-   if( auto scv = dynamic_cast< SimpleConfiguration< std::vector< int > >
-                                * >( stcc ) ) {
-    const auto & v = scv->f_value;
-    if( v.size() > 0 )
-     bits = v[ 0 ];
-    if( ( v.size() > 1 ) && ( v[ 1 ] < 0 ) )
-     throw( std::invalid_argument( "HQPBlock::generate_abstract_constraints"
-                                   ": negative number of lazy rows" ) );
-    if( ( v.size() > 2 ) && ( v[ 2 ] < 0 ) )
-     throw( std::invalid_argument( "HQPBlock::generate_abstract_constraints"
-                                   ": negative number of initial cuts" ) );
-    if( v.size() > 1 )
-     f_lazy_max = v[ 1 ];
-    if( v.size() > 2 )
-     ninit = v[ 2 ];
-    }
+
+ // the cone form: the bits 16 and 32 are those of the Variable, a kind of
+ // row is either cones or cuts, and each quadratic row is factored, all
+ // before anything is generated
+ if( ( bits & 48 ) != ( f_cone_bits & 48 ) )
+  throw( std::invalid_argument( "HQPBlock::generate_abstract_constraints:"
+                                " the bits 16 and 32 differ from those of "
+                                "the BlockConfig, with which the Variable "
+                                "were generated" ) );
+ if( ( bits & 8 ) && ( bits & 1 ) )
+  throw( std::invalid_argument( "HQPBlock::generate_abstract_constraints:"
+                                " the quadratic hard rows both as cones "
+                                "(bit 8) and as cuts (bit 1)" ) );
+ if( ( bits & 8 ) && ( f_lift_bits & 4 ) )
+  throw( std::invalid_argument( "HQPBlock::generate_abstract_constraints:"
+                                " the quadratic hard rows both as cones "
+                                "(bit 8) and lifted (bit 4 of "
+                                "static_variables)" ) );
+ std::vector< SparseMatrix > Lt( ( bits & 8 ) ? f_hard.eq.size() : 0 );
+ for( Index i = 0 ; i < Lt.size() ; ++i )
+  if( ! quad_factor( f_hard.Q[ i ] , Lt[ i ] ) )
+   throw( std::invalid_argument( "HQPBlock::generate_abstract_constraints:"
+                                 " the Q of the quadratic hard row " +
+                                 std::to_string( i ) + " is not positive "
+                                 "semidefinite" ) );
+ f_cone_bits = ( f_cone_bits & 48 ) | ( bits & 8 );
+
  f_quad_cuts = ( bits & 1 ) || ( f_lift_bits & 4 );
  f_lazy_hard = bits & 2;
  if( ( bits & 4 ) && ( ! f_lazy_hard ) )
@@ -1129,7 +1263,8 @@ void HQPBlock::generate_abstract_constraints( Configuration * stcc )
  // the quadratic hard rows, each with a QuadFunction on the x it touches:
  // 1/2 x' Q x has x_j^2 with Q_jj / 2 and x_j x_k (j > k) with Q_jk; none
  // if they are cuts
- v_hqd = std::vector< FRowConstraint >( f_quad_cuts ? 0 : f_hard.eq.size() );
+ v_hqd = std::vector< FRowConstraint >( ( f_quad_cuts || ( bits & 8 ) ) ? 0
+                                        : f_hard.eq.size() );
  {
   std::vector< int > pos( f_n , -1 );
   for( Index i = 0 ; i < v_hqd.size() ; ++i ) {
@@ -1173,8 +1308,9 @@ void HQPBlock::generate_abstract_constraints( Configuration * stcc )
  v_row_cuts.assign( nnl , {} );
  v_inner_pt.assign( nnl , nullptr );
 
- // the linear rows of the lifted rows, and the initial cuts
+ // the linear rows of the lifted rows, the cones, and the initial cuts
  lift_rows();
+ cone_rows( Lt );
  if( ninit )
   initial_cuts( ninit );
 
@@ -1199,6 +1335,15 @@ void HQPBlock::generate_abstract_constraints( Configuration * stcc )
  add_static_constraint( v_hbox , "hard_bounds" );
  if( ! v_lrow.empty() )
   add_static_constraint( v_lrow , "hard_lift" );
+ // a group of cones only if not empty, which a RowConstraintSolution refuses
+ if( ! v_rsoc.empty() )
+  add_static_constraint( v_rsoc , "hard_rsoc" );
+ if( ! v_exp.empty() )
+  add_static_constraint( v_exp , "hard_exp" );
+ if( ! v_pow.empty() )
+  add_static_constraint( v_pow , "hard_pow" );
+ if( ! v_soc.empty() )
+  add_static_constraint( v_soc , "hard_soc" );
  add_dynamic_constraint( v_link , "link" );
  add_dynamic_constraint( v_cuts , "hard_cuts" );
  add_dynamic_constraint( v_lazy , "hard_lazy" );
@@ -1277,6 +1422,8 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
  for( int h = f_quad_cuts ? kQuadRow : kSumExpRow ; h <= kPNormRow ; ++h ) {
   const auto k = hard_row_kind( h );
   for( Index i = 0 ; i < num_nl_rows( k ) ; ++i ) {
+   if( is_cone( k , i ) )  // in the model, not separated
+    continue;
    const Index r = nl_row( k , i );
    const double u = nl_rhs( k , i );
    const double val = hard_row_value( k , i , x );
@@ -1500,7 +1647,11 @@ bool HQPBlock::is_feasible( bool useabstract , Configuration * fsbc )
           RowConstraint::is_feasible( v_link , tol , rel ) &&
           RowConstraint::is_feasible( v_cuts , tol , rel ) &&
           RowConstraint::is_feasible( v_lazy , tol , rel ) &&
-          RowConstraint::is_feasible( v_hbox , tol , rel ) ) )
+          RowConstraint::is_feasible( v_hbox , tol , rel ) &&
+          ConeConstraint::is_feasible( v_rsoc , tol , rel ) &&
+          ConeConstraint::is_feasible( v_exp , tol , rel ) &&
+          ConeConstraint::is_feasible( v_pow , tol , rel ) &&
+          ConeConstraint::is_feasible( v_soc , tol , rel ) ) )
    return( false );
   if( ! f_lazy_hard )
    return( true );
@@ -1580,6 +1731,8 @@ bool HQPBlock::cut_rows_hold( Configuration * dycc ) const
  for( int h = f_quad_cuts ? kQuadRow : kSumExpRow ; h <= kPNormRow ; ++h ) {
   const auto k = hard_row_kind( h );
   for( Index i = 0 ; i < num_nl_rows( k ) ; ++i ) {
+   if( is_cone( k , i ) )  // the inner Solver's, as the linear rows
+    continue;
    const double u = nl_rhs( k , i );
    if( hard_row_value( k , i , x ) - u <=
        tol * std::max( 1.0 , std::abs( u ) ) )
@@ -1992,17 +2145,30 @@ void HQPBlock::set_hard_SEb( const std::vector< Vec_double > & b ,
   for( Index k = 0 ; k < db.size() ; ++k )
    db[ k ] = f_hard.SEb[ i ][ k ] - nb[ i ][ k ];
   f_hard.SEb[ i ] = std::move( nb[ i ] );
+  if( ! ( AR & HasCns ) )
+   continue;
+  // in the cone form, the last entry b_ik + log c_ik of g of each term
+  if( is_cone( kSumExpRow , i ) ) {
+   const Index c0 = v_cone_first[ nl_row( kSumExpRow , i ) ];
+   for( Index k = 0 ; k < db.size() ; ++k )
+    if( db[ k ] != 0 ) {
+     const double g2 = f_hard.SEb[ i ][ k ] + std::log( f_hard.SEc[ i ][ k ] );
+     v_exp[ c0 + k ].set_constant_term( { g2 } ,
+                                        ConeConstraint::Range( 2 , 3 ) ,
+                                        issueMod );
+     }
+   continue;
+   }
   // the cuts are not linear in b: they go, but those of the terms of a
   // lifted row, which are shifted
-  if( AR & HasCns )
-   edit_cuts( kSumExpRow , i , [ & ]( CutRef & c ) {
-               if( c.term == Inf< Index >() )
-                return( false );
-               const double d = c.mb[ 0 ] * db[ c.term ];
-               if( d != 0 )
-                c.cut->set_rhs( c.cut->get_rhs() + d / c.scale , issueMod );
-               return( true );
-               } , issueMod );
+  edit_cuts( kSumExpRow , i , [ & ]( CutRef & c ) {
+              if( c.term == Inf< Index >() )
+               return( false );
+              const double d = c.mb[ 0 ] * db[ c.term ];
+              if( d != 0 )
+               c.cut->set_rhs( c.cut->get_rhs() + d / c.scale , issueMod );
+              return( true );
+              } , issueMod );
   }
  }
 
@@ -2020,14 +2186,50 @@ void HQPBlock::set_hard_PNb( const std::vector< Vec_double > & b ,
   for( Index k = 0 ; k < db.size() ; ++k )
    db[ k ] = f_hard.PNb[ i ][ k ] - nb[ i ][ k ];
   f_hard.PNb[ i ] = std::move( nb[ i ] );
-  if( AR & HasCns )
-   edit_cuts( kPNormRow , i , [ & ]( CutRef & c ) {
-               const double d = ( c.term == Inf< Index >() ) ?
-                                dot( c.mb , db ) : c.mb[ 0 ] * db[ c.term ];
-               if( d != 0 )
-                c.cut->set_rhs( c.cut->get_rhs() + d / c.scale , issueMod );
-               return( true );
-               } , issueMod );
+  if( ! ( AR & HasCns ) )
+   continue;
+  // in the cone form, the entries b_ik of g, or the right-hand sides of
+  // the two linear rows of each term if p = 1
+  if( is_cone( kPNormRow , i ) ) {
+   const Index r = nl_row( kPNormRow , i );
+   const Index c0 = v_cone_first[ r ];
+   const double p = f_hard.PNp[ i ];
+   const auto & b1 = f_hard.PNb[ i ];
+   if( p == 1 ) {
+    for( Index k = 0 ; k < db.size() ; ++k )
+     if( db[ k ] != 0 ) {
+      v_lrow[ v_lift_row[ r ] + 2 + 2 * k ].set_rhs( - b1[ k ] , issueMod );
+      v_lrow[ v_lift_row[ r ] + 3 + 2 * k ].set_rhs( b1[ k ] , issueMod );
+      }
+    }
+   else
+    if( p == 2 ) {
+     ConeConstraint::Subset rows;
+     ConeConstraint::v_value_type val;
+     for( Index k = 0 ; k < db.size() ; ++k )
+      if( db[ k ] != 0 ) {
+       rows.push_back( 1 + k );
+       val.push_back( b1[ k ] );
+       }
+     if( ! rows.empty() )
+      v_soc[ c0 ].set_constant_term( std::move( val ) , std::move( rows ) ,
+                                     true , issueMod );
+     }
+    else
+     for( Index k = 0 ; k < db.size() ; ++k )
+      if( db[ k ] != 0 )
+       v_pow[ c0 + k ].set_constant_term( { b1[ k ] } ,
+                                          ConeConstraint::Range( 2 , 3 ) ,
+                                          issueMod );
+   continue;
+   }
+  edit_cuts( kPNormRow , i , [ & ]( CutRef & c ) {
+              const double d = ( c.term == Inf< Index >() ) ?
+                               dot( c.mb , db ) : c.mb[ 0 ] * db[ c.term ];
+              if( d != 0 )
+               c.cut->set_rhs( c.cut->get_rhs() + d / c.scale , issueMod );
+              return( true );
+              } , issueMod );
   }
  }
 
@@ -2148,6 +2350,12 @@ void HQPBlock::print( std::ostream & output , char vlvl ) const
   if( ! v_aux.empty() )
    output << " " << v_lrow.size() << " lifted rows, " << v_aux.size()
           << " auxiliary columns" << std::endl;
+  if( ! ( v_rsoc.empty() && v_exp.empty() && v_pow.empty() &&
+          v_soc.empty() ) )
+   output << " cones of the nonlinear hard rows: " << v_rsoc.size()
+          << " rotated second-order, " << v_exp.size() << " exponential, "
+          << v_pow.size() << " power, " << v_soc.size() << " second-order"
+          << std::endl;
   if( ! v_cuts.empty() )
    output << " " << v_cuts.size() << " cuts of the nonlinear hard rows"
           << std::endl;
@@ -2226,6 +2434,14 @@ void HQPBlock::guts_of_destructor( void )
   row.clear();
  for( auto & row : v_lrow )
   row.clear();
+ for( auto & c : v_rsoc )
+  c.clear();
+ for( auto & c : v_exp )
+  c.clear();
+ for( auto & c : v_pow )
+  c.clear();
+ for( auto & c : v_soc )
+  c.clear();
  f_obj.clear();
 
  reset_static_constraints();
@@ -2259,6 +2475,12 @@ void HQPBlock::guts_of_destructor( void )
  v_lift_first.clear();
  v_lift_row.clear();
  v_lift_x.clear();
+ v_rsoc.clear();
+ v_exp.clear();
+ v_pow.clear();
+ v_soc.clear();
+ v_cone_first.clear();
+ f_cone_bits = 0;
 
  AR = 0;
  }
@@ -2558,7 +2780,23 @@ HQPBlock::Index HQPBlock::get_lift_terms( hard_row_kind k , Index i ) const
 {
  if( k == kQuadRow )
   return( v_lift_x[ nl_row( k , i ) ].size() );
- return( ( k == kSumExpRow ) ? f_hard.SE[ i ].rows() : f_hard.PN[ i ].rows() );
+ if( k == kSumExpRow )
+  return( f_hard.SE[ i ].rows() );
+ // a 2-norm row in the cone form has t only
+ if( ( f_cone_bits & 32 ) && ( f_hard.PNp[ i ] == 2 ) )
+  return( 0 );
+ return( f_hard.PN[ i ].rows() );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool HQPBlock::is_cone( hard_row_kind k , Index i ) const
+{
+ if( i >= num_nl_rows( k ) )
+  throw( std::invalid_argument( "HQPBlock::is_cone: row " +
+                                std::to_string( i ) + " out of range" ) );
+ return( f_cone_bits & ( ( k == kQuadRow ) ? 8 :
+                         ( k == kSumExpRow ) ? 16 : 32 ) );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2675,6 +2913,8 @@ void HQPBlock::initial_cuts( Index h )
       ++kk ) {
   const auto k = hard_row_kind( kk );
   for( Index i = 0 ; i < num_nl_rows( k ) ; ++i ) {
+   if( is_cone( k , i ) )  // no cut
+    continue;
    const Index r = nl_row( k , i );
    const double u = nl_rhs( k , i );
 
@@ -2790,11 +3030,22 @@ void HQPBlock::initial_cuts( Index h )
 
 void HQPBlock::lift_rows( void )
 {
+ // one row for a quadratic or a sum-exp row, two for a p-norm one, but
+ // one for a 2-norm one and 2 + 2 m for a 1-norm one in the cone form
  const Index nq = f_hard.eq.size() , ns = f_hard.se.size();
+ const auto rows_of = [ & ]( Index r ) -> Index {
+  if( r < nq + ns )
+   return( 1 );
+  const Index i = r - nq - ns;
+  if( ! ( f_cone_bits & 32 ) )
+   return( 2 );
+  const double p = f_hard.PNp[ i ];
+  return( ( p == 2 ) ? 1 : ( p == 1 ) ? 2 + 2 * f_hard.PN[ i ].rows() : 2 );
+  };
  Index nr = 0;
  for( Index r = 0 ; r < v_lift_first.size() ; ++r )
   if( v_lift_first[ r ] < Inf< Index >() )
-   nr += ( r >= nq + ns ) ? 2 : 1;
+   nr += rows_of( r );
  v_lrow = std::vector< FRowConstraint >( nr );
 
  Index h = 0;
@@ -2823,7 +3074,7 @@ void HQPBlock::lift_rows( void )
    row.set_function( new LinearFunction( std::move( cf ) ) , eNoMod );
    row.set_lhs( -Inf< double >() , eNoMod );
    row.set_rhs( nl_rhs( k , i ) , eNoMod );
-   if( k != kPNormRow )
+   if( ( k != kPNormRow ) || ( rows_of( r ) == 1 ) )
     continue;
 
    // sum_k r_k - t <= 0
@@ -2835,9 +3086,198 @@ void HQPBlock::lift_rows( void )
    rt.set_function( new LinearFunction( std::move( cr ) ) , eNoMod );
    rt.set_lhs( -Inf< double >() , eNoMod );
    rt.set_rhs( 0 , eNoMod );
+   if( rows_of( r ) == 2 )
+    continue;
+
+   // a 1-norm row in the cone form: z_k - r_k <= 0 and - z_k - r_k <= 0,
+   // i.e., a_k' x - r_k <= - b_k and - a_k' x - r_k <= b_k
+   const auto & A = f_hard.PN[ i ];
+   for( Index t = 0 ; t < nt ; ++t )
+    for( double sg : { 1.0 , -1.0 } ) {
+     LinearFunction::v_coeff_pair ca;
+     ca.reserve( A.row( t ).nonZeros() + 1 );
+     ca.emplace_back( & v_aux[ first + t ] , -1.0 );
+     for( SparseMatrix::InnerIterator it( A , t ) ; it ; ++it )
+      ca.emplace_back( & v_x[ it.col() ] , sg * it.value() );
+     auto & ra = v_lrow[ h++ ];
+     ra.set_function( new LinearFunction( std::move( ca ) ) , eNoMod );
+     ra.set_lhs( -Inf< double >() , eNoMod );
+     ra.set_rhs( - sg * f_hard.PNb[ i ][ t ] , eNoMod );
+     }
    }
   }
  }  // end( HQPBlock::lift_rows )
+
+/*--------------------------------------------------------------------------*/
+
+void HQPBlock::cone_rows( const std::vector< SparseMatrix > & Lt )
+{
+ using v_var = ConeConstraint::v_var_type;
+ using v_term = ConeConstraint::v_term_type;
+ using v_value = ConeConstraint::v_value_type;
+
+ const Index nq = f_hard.eq.size() , ns = f_hard.se.size();
+ v_cone_first.assign( nq + ns + f_hard.pn.size() , Inf< Index >() );
+
+ // the number of cones of each class: one for each quadratic row, one for
+ // each term of a sum-exp row, of a p-norm row with p != 1, 2, and one for
+ // each 2-norm row with some term
+ Index ne = 0 , np = 0 , nc = 0;
+ if( f_cone_bits & 16 )
+  for( Index i = 0 ; i < ns ; ++i )
+   ne += f_hard.SE[ i ].rows();
+ if( f_cone_bits & 32 )
+  for( Index i = 0 ; i < f_hard.pn.size() ; ++i ) {
+   const double p = f_hard.PNp[ i ];
+   if( p == 2 )
+    nc += f_hard.PN[ i ].rows() ? 1 : 0;
+   else
+    if( p != 1 )
+     np += f_hard.PN[ i ].rows();
+   }
+ v_rsoc = std::vector< RotatedSOConeConstraint >( Lt.size() );
+ v_exp = std::vector< ExponentialConeConstraint >( ne );
+ v_pow = std::vector< PowerConeConstraint >( np );
+ v_soc = std::vector< SOConeConstraint >( nc );
+
+ // the x of the row h of M among vars, each once, pos[ j ] being the index
+ // of x_j in vars (-1 if not there), which unmark() resets for those from
+ // position off on, the auxiliary columns being before them
+ std::vector< int > pos( f_n , -1 );
+ const auto mark = [ & ]( const SparseMatrix & M , Index h , v_var & vars ) {
+  for( SparseMatrix::InnerIterator it( M , h ) ; it ; ++it )
+   if( pos[ it.col() ] < 0 ) {
+    pos[ it.col() ] = vars.size();
+    vars.push_back( & v_x[ it.col() ] );
+    }
+  };
+ const auto unmark = [ & ]( const v_var & vars , Index off ) {
+  for( Index h = off ; h < vars.size() ; ++h )
+   pos[ vars[ h ] - v_x.data() ] = -1;
+  };
+ // the Term of the row h of M, times a, in the row k of F
+ const auto terms_of = [ & ]( const SparseMatrix & M , Index h , Index k ,
+                              double a , v_term & terms ) {
+  for( SparseMatrix::InnerIterator it( M , h ) ; it ; ++it )
+   if( it.value() != 0 )
+    terms.push_back( { k , Index( pos[ it.col() ] ) , a * it.value() } );
+  };
+
+ // quadratic row i: ( e_i - c_i' x , 1 , L_i' x ) in the rotated cone
+ for( Index i = 0 ; i < Lt.size() ; ++i ) {
+  v_var vars;
+  v_term terms;
+  mark( f_hard.Cq , i , vars );
+  terms_of( f_hard.Cq , i , 0 , -1 , terms );
+  const Index r = Lt[ i ].rows();
+  for( Index h = 0 ; h < r ; ++h ) {
+   mark( Lt[ i ] , h , vars );
+   terms_of( Lt[ i ] , h , 2 + h , 1 , terms );
+   }
+  unmark( vars , 0 );
+  v_value g( 2 + r , 0 );
+  g[ 0 ] = f_hard.eq[ i ];
+  g[ 1 ] = 1;
+  v_rsoc[ i ].set_affine_map( std::move( vars ) , std::move( terms ) ,
+                              2 + r , std::move( g ) , eNoMod );
+  v_cone_first[ nl_row( kQuadRow , i ) ] = i;
+  }
+
+ // term k of sum-exp row i: ( s_ik , 1 , a_ik' x + b_ik + log c_ik ) in
+ // the exponential cone
+ Index c = 0;
+ for( Index i = 0 ; ( f_cone_bits & 16 ) && ( i < ns ) ; ++i ) {
+  const auto & A = f_hard.SE[ i ];
+  const Index first = v_lift_first[ nl_row( kSumExpRow , i ) ];
+  if( A.rows() )
+   v_cone_first[ nl_row( kSumExpRow , i ) ] = c;
+  for( Index k = 0 ; k < Index( A.rows() ) ; ++k , ++c ) {
+   v_var vars = { & v_aux[ first + k ] };
+   v_term terms = { { 0 , 0 , 1.0 } };
+   mark( A , k , vars );
+   terms_of( A , k , 2 , 1 , terms );
+   unmark( vars , 1 );
+   v_exp[ c ].set_affine_map( std::move( vars ) , std::move( terms ) , 3 ,
+                              { 0 , 1 , f_hard.SEb[ i ][ k ] +
+                                std::log( f_hard.SEc[ i ][ k ] ) } ,
+                              eNoMod );
+   }
+  }
+
+ // term k of p-norm row i: ( r_ik , t_i , a_ik' x + b_ik ) in the power
+ // cone of alpha = 1 / p_i; all the terms ( t_i , A_i x + b_i ) in the
+ // second-order cone if p_i = 2; no cone if p_i = 1
+ c = 0;
+ Index cs = 0;
+ for( Index i = 0 ; ( f_cone_bits & 32 ) && ( i < f_hard.pn.size() ) ;
+      ++i ) {
+  const auto & A = f_hard.PN[ i ];
+  const Index m = A.rows();
+  const double p = f_hard.PNp[ i ];
+  const Index r = nl_row( kPNormRow , i );
+  const Index first = v_lift_first[ r ];
+  if( ( ! m ) || ( p == 1 ) )
+   continue;
+  const Index nt = get_lift_terms( kPNormRow , i );
+  if( p == 2 ) {
+   v_var vars = { & v_aux[ first + nt ] };
+   v_term terms = { { 0 , 0 , 1.0 } };
+   for( Index k = 0 ; k < m ; ++k ) {
+    mark( A , k , vars );
+    terms_of( A , k , 1 + k , 1 , terms );
+    }
+   unmark( vars , 1 );
+   v_value g( 1 + m , 0 );
+   std::copy( f_hard.PNb[ i ].begin() , f_hard.PNb[ i ].end() ,
+              g.begin() + 1 );
+   v_cone_first[ r ] = cs;
+   v_soc[ cs++ ].set_affine_map( std::move( vars ) , std::move( terms ) ,
+                                 1 + m , std::move( g ) , eNoMod );
+   continue;
+   }
+  v_cone_first[ r ] = c;
+  for( Index k = 0 ; k < m ; ++k , ++c ) {
+   v_var vars = { & v_aux[ first + k ] , & v_aux[ first + nt ] };
+   v_term terms = { { 0 , 0 , 1.0 } , { 1 , 1 , 1.0 } };
+   mark( A , k , vars );
+   terms_of( A , k , 2 , 1 , terms );
+   unmark( vars , 2 );
+   v_pow[ c ].set_affine_map( std::move( vars ) , std::move( terms ) , 3 ,
+                              { 0 , 0 , f_hard.PNb[ i ][ k ] } , eNoMod );
+   v_pow[ c ].set_alpha( 1 / p , eNoMod );
+   }
+  }
+ }  // end( HQPBlock::cone_rows )
+
+/*--------------------------------------------------------------------------*/
+
+void HQPBlock::set_cone_linear( Index i , ModParam issueMod )
+{
+ auto & cone = v_rsoc[ v_cone_first[ nl_row( kQuadRow , i ) ] ];
+ const auto & vars = cone.get_variables();
+
+ // the index of each x_j among the active Variable, the new ones after
+ std::vector< int > pos( f_n , -1 );
+ for( Index h = 0 ; h < vars.size() ; ++h )
+  pos[ vars[ h ] - v_x.data() ] = h;
+ ConeConstraint::v_var_type added;
+ ConeConstraint::v_term_type terms;
+ for( SparseMatrix::InnerIterator it( f_hard.Cq , i ) ; it ; ++it ) {
+  if( it.value() == 0 )
+   continue;
+  if( pos[ it.col() ] < 0 ) {
+   pos[ it.col() ] = vars.size() + added.size();
+   added.push_back( & v_x[ it.col() ] );
+   }
+  terms.push_back( { 0 , Index( pos[ it.col() ] ) , - it.value() } );
+  }
+
+ if( ! added.empty() )
+  cone.add_variables( std::move( added ) , issueMod );
+ cone.set_rows( std::move( terms ) , ConeConstraint::Range( 0 , 1 ) ,
+                issueMod );
+
+ }  // end( HQPBlock::set_cone_linear )
 
 /*--------------------------------------------------------------------------*/
 
@@ -2885,10 +3325,21 @@ void HQPBlock::shift_cuts( hard_row_kind k , Index i , double u0 , double u1 ,
 {
  if( u0 == u1 )
   return;
- v_sep_x.clear();
+ const Index r = nl_row( k , i );
+
+ // a quadratic row in the cone form: the first entry e_i of g; a row in
+ // the cone form has no cut, and tells nothing of the last separation
+ const bool cone = is_cone( k , i );
+ if( cone && ( k == kQuadRow ) ) {
+  auto & rc = v_rsoc[ v_cone_first[ r ] ];
+  rc.set_constant_term( { u1 } , ConeConstraint::Range( 0 , 1 ) ,
+                        issueMod );
+  return;
+  }
+ if( ! cone )
+  v_sep_x.clear();
 
  // a lifted row: its linear row, the cuts of the terms do not depend on u
- const Index r = nl_row( k , i );
  if( v_lift_first[ r ] < Inf< Index >() ) {
   v_lrow[ v_lift_row[ r ] ].set_rhs( u1 , issueMod );
   return;
@@ -2976,6 +3427,12 @@ void HQPBlock::set_linear_terms( hard_row_kind k , const SparseMatrix & L ,
              return( d.second == 0 ); } ) , dl.end() );
   if( dl.empty() )
    continue;
+
+  // a quadratic row in the cone form: the row 0 of its cone
+  if( ( k == kQuadRow ) && is_cone( k , i ) ) {
+   set_cone_linear( i , issueMod );
+   continue;
+   }
 
   // a lifted row: the x of its linear row, after the auxiliary columns
   const Index r = nl_row( k , i );

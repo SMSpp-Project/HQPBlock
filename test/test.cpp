@@ -72,6 +72,16 @@
  *   representation, also with the quadratic rows not as cuts, which are
  *   not separated;
  *
+ * - the nonlinear hard rows as cones (block-cones.txt,
+ *   block-cone-quad.txt): the groups and the sizes of the cones, the factor
+ *   of a Q that is not diagonal, each row holding iff its cones and its
+ *   linear rows do on a grid with the exact auxiliary columns, no cut
+ *   separated, the Modification of the setters, the cones after them
+ *   against those of an HQPBlock of the new data, and the refusals of
+ *   generate_abstract_variables() and generate_abstract_constraints() (a
+ *   kind both cuts and cones, static-cones-cuts.txt, bits that differ, a Q
+ *   that is not positive semidefinite), which generate nothing;
+ *
  * - the weights of the variables in the regularization: their coefficients
  *   in the Objective, also after set_center() and set_regularization(),
  *   their netCDF variable and the errors of load();
@@ -4087,7 +4097,9 @@ static void test_daqp( void )
 
 /*--------------------------------------------------------------------------*/
 // the values of the auxiliary columns of the lifted rows of block at x
-// that make each term hold with equality, t = || z ||_p for a p-norm row
+// that make each term hold with equality, t = || z ||_p for a p-norm row,
+// which follows its get_lift_terms() columns (none for a 2-norm row in the
+// cone form)
 
 static Vec exact_aux( const HQPBlock & block , const Vec & x )
 {
@@ -4118,13 +4130,14 @@ static Vec exact_aux( const HQPBlock & block , const Vec & x )
   if( block.is_lifted( HQPBlock::kPNormRow , i ) ) {
    const Index f = block.get_lift_first( HQPBlock::kPNormRow , i );
    const Index m = h.PN[ i ].rows();
+   const Index nt = block.get_lift_terms( HQPBlock::kPNormRow , i );
    const double p = h.PNp[ i ];
    double t = 0;
    for( Index k = 0 ; k < m ; ++k )
     t += std::pow( std::abs( zk( h.PN[ i ] , h.PNb[ i ] , k , x ) ) , p );
    t = std::pow( t , 1 / p );
-   a[ f + m ] = t;
-   for( Index k = 0 ; ( t > 0 ) && ( k < m ) ; ++k ) {
+   a[ f + nt ] = t;
+   for( Index k = 0 ; ( t > 0 ) && ( k < nt ) ; ++k ) {
     const double z = std::abs( zk( h.PN[ i ] , h.PNb[ i ] , k , x ) );
     a[ f + k ] = z * std::pow( z / t , p - 1 );
     }
@@ -4473,6 +4486,409 @@ static void test_lifted_cuts( void )
  }
 
 /*--------------------------------------------------------------------------*/
+// counts the Modification of the cones and of the rows in the list of the
+// FakeSolver, then empties it
+
+struct ConeCount {
+ int cnst = 0;    // ConeConstraintMod of type eChgConst, a change of g
+ Index nrows = 0;  // the entries of g that they change, in all
+ int rows = 0;    // ConeConstraintMod of type eChgRows, a change of F
+ int added = 0;   // ConeConstraintModVarsAddd, Variable added to a cone
+ int rhs = 0;     // RowConstraintMod, a side of a linear row
+ int other = 0;   // anything else
+ };
+
+static ConeCount cone_count( FakeSolver * s )
+{
+ ConeCount c;
+ auto & l = s->get_Modification_list();
+ for( const auto & m : l )
+  if( std::dynamic_pointer_cast< ConeConstraintModVarsAddd >( m ) )
+   ++c.added;
+  else
+   if( auto cm = std::dynamic_pointer_cast< ConeConstraintMod >( m ) ) {
+    if( cm->type() == ConeConstraintMod::eChgConst ) {
+     ++c.cnst;
+     c.nrows += cm->rows().empty() ?
+                cm->range().second - cm->range().first : cm->rows().size();
+     }
+    else
+     if( cm->type() == ConeConstraintMod::eChgRows )
+      ++c.rows;
+     else
+      ++c.other;
+    }
+   else
+    if( std::dynamic_pointer_cast< RowConstraintMod >( m ) )
+     ++c.rhs;
+    else
+     ++c.other;
+ l.clear();
+ return( c );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the HQPBlock of D with the BlockConfig of the file bcf, and its abstract
+// representation
+
+static void cone_block( HQPBlock & block , const Data & D ,
+                        const std::string & bcf )
+{
+ load( block , D );
+ block.set_BlockConfig( dynamic_cast< BlockConfig * >(
+                                        Configuration::deserialize( bcf ) ) );
+ generate( block );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the violation of the cone c at the current values of its Variable,
+// relative to the largest entry of y = F x + g
+
+static double cone_viol( const ConeConstraint & c )
+{
+ auto & cc = const_cast< ConeConstraint & >( c );
+ cc.compute();
+ return( cc.rel_viol() );
+ }
+
+/*--------------------------------------------------------------------------*/
+// true if, at the points of a grid with the exact auxiliary columns, each
+// cone of the sum-exp and p-norm rows of block holds, each linear row of
+// "hard_lift" holds but the first one of a row, which holds iff the row of
+// the data does, and each cone of a quadratic row holds iff the row of the
+// data does (the points within 1e-6 of the boundary being skipped); lr[ r ]
+// is the first linear row of the nonlinear row r, in the order of nl_row()
+
+static bool cones_exact( HQPBlock & block , const std::vector< Index > & lr )
+{
+ const auto & h = block.get_hard_rows();
+ const Index nq = h.eq.size() , ns = h.se.size();
+ auto & bx = x_of( block );
+ for( int a = -30 ; a <= 30 ; a += 6 )
+  for( int b = -30 ; b <= 30 ; b += 6 ) {
+   const Vec x( { a / 10.0 + 0.05 , b / 10.0 - 0.03 } );
+   const Vec ax = exact_aux( block , x );
+   for( Index j = 0 ; j < x.size() ; ++j )
+    bx[ j ].set_value( x[ j ] );
+   set_aux( block , ax );
+
+   for( const auto & c : block.get_exp_cones() )
+    if( cone_viol( c ) > 1e-9 )
+     return( false );
+   for( const auto & c : block.get_pow_cones() )
+    if( cone_viol( c ) > 1e-9 )
+     return( false );
+   for( const auto & c : block.get_soc_cones() )
+    if( cone_viol( c ) > 1e-9 )
+     return( false );
+
+   for( int kk = HQPBlock::kQuadRow ; kk <= HQPBlock::kPNormRow ; ++kk ) {
+    const auto k = HQPBlock::hard_row_kind( kk );
+    const Index nr = ( k == HQPBlock::kQuadRow ) ? nq :
+                     ( k == HQPBlock::kSumExpRow ) ? ns : h.pn.size();
+    for( Index i = 0 ; i < nr ; ++i ) {
+     const double u = ( k == HQPBlock::kQuadRow ) ? h.eq[ i ] :
+                      ( k == HQPBlock::kSumExpRow ) ? h.se[ i ] : h.pn[ i ];
+     const double g = block.hard_row_value( k , i , x ) - u;
+     if( std::abs( g ) < 1e-6 )
+      continue;
+     bool viol;
+     if( k == HQPBlock::kQuadRow )
+      viol = cone_viol( block.get_rsoc_cones()[
+                        block.get_cone_first( k , i ) ] ) > 1e-12;
+     else
+      viol = lift_slack( block , block.get_lift_rows()[
+                         lr[ ( k == HQPBlock::kSumExpRow ? nq : nq + ns ) +
+                             i ] ] , x , ax ) > 1e-9;
+     if( viol != ( g > 0 ) )
+      return( false );
+     }
+    }
+   std::vector< bool > first( block.get_lift_rows().size() , false );
+   for( auto r : lr )
+    if( r < first.size() )
+     first[ r ] = true;
+   for( Index r = 0 ; r < first.size() ; ++r )
+    if( ( ! first[ r ] ) &&
+        ( lift_slack( block , block.get_lift_rows()[ r ] , x , ax ) >
+          1e-9 ) )
+     return( false );
+   }
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+static void test_cone_rows( void )
+{
+ std::cout << "the nonlinear hard rows as cones" << std::endl;
+ int e0 = errors;
+ const Data D = cut_data();
+ const Index Inf_i = Inf< Index >();
+
+ // the groups: all the cones of the data of cut_data(), the quadratic
+ // rows 0 (Q not diagonal, positive definite) and 1 (diagonal, rank 1),
+ // the sum-exp rows (2 + 1 terms), the p-norm rows (p = 3, 1, 2 with 3, 1
+ // and 2 terms); only the groups that are not empty are there
+ HQPBlock cb;
+ cone_block( cb , D , "block-cones.txt" );
+ CHECK( cb.get_hard_quad().empty() && cb.get_cut_rows().empty() );
+ CHECK( ( cb.get_rsoc_cones().size() == 2 ) &&
+        ( cb.get_exp_cones().size() == 3 ) &&
+        ( cb.get_pow_cones().size() == 3 ) &&
+        ( cb.get_soc_cones().size() == 1 ) );
+ CHECK( cb.get_static_constraint_v< RotatedSOConeConstraint >( "hard_rsoc" )
+        && cb.get_static_constraint_v< ExponentialConeConstraint >(
+                                                               "hard_exp" )
+        && cb.get_static_constraint_v< PowerConeConstraint >( "hard_pow" )
+        && cb.get_static_constraint_v< SOConeConstraint >( "hard_soc" ) );
+ CHECK( cb.is_cone( HQPBlock::kQuadRow , 1 ) &&
+        cb.is_cone( HQPBlock::kSumExpRow , 0 ) &&
+        cb.is_cone( HQPBlock::kPNormRow , 2 ) &&
+        ( ! cb.is_lifted( HQPBlock::kQuadRow , 0 ) ) &&
+        cb.is_lifted( HQPBlock::kPNormRow , 2 ) );
+ // the columns: 2 + 1 of the sum-exp rows, 3 + 1, 1 + 1 and 1 (t only)
+ // of the p-norm ones; the linear rows: 1 + 1, 2, 2 + 2 and 1
+ CHECK( ( cb.get_lift_vars().size() == 10 ) &&
+        ( cb.get_lift_rows().size() == 9 ) &&
+        ( cb.get_lift_terms( HQPBlock::kPNormRow , 2 ) == 0 ) &&
+        ( cb.get_lift_terms( HQPBlock::kPNormRow , 1 ) == 1 ) );
+ CHECK( ( cb.get_rsoc_cones()[ 0 ].get_dimension() == 4 ) &&
+        ( cb.get_rsoc_cones()[ 1 ].get_dimension() == 3 ) &&
+        ( cb.get_soc_cones()[ 0 ].get_dimension() == 3 ) &&
+        ( cb.get_cone_first( HQPBlock::kPNormRow , 1 ) == Inf_i ) &&
+        ( cb.get_cone_first( HQPBlock::kSumExpRow , 1 ) == 2 ) );
+ CHECK( std::abs( cb.get_pow_cones()[ 0 ].get_alpha() - 1.0 / 3 ) < 1e-15 );
+ HQPBlock qb;
+ cone_block( qb , quad_data() , "block-cone-quad.txt" );
+ CHECK( qb.get_static_constraint_v< RotatedSOConeConstraint >( "hard_rsoc" )
+        && ( ! qb.get_static_constraint_v< ExponentialConeConstraint >(
+                                                               "hard_exp" ) )
+        && ( ! qb.get_static_constraint_v< SOConeConstraint >( "hard_soc" ) )
+        && qb.get_lift_rows().empty() && qb.get_lift_vars().empty() );
+ std::cout << " the cones and their groups" << ( errors == e0 ? " -> OK" :
+                                                 " -> KO" ) << std::endl;
+
+ // the factor of the Q not diagonal: at a few points, 2 y_0 y_1 - || w ||^2
+ // = 2 ( e - c' x ) - x' Q x, i.e., || w ||^2 = x' Q x
+ e0 = errors;
+ {
+  auto & bx = x_of( cb );
+  const auto & c = cb.get_rsoc_cones()[ 0 ];
+  std::vector< double > y( c.get_dimension() );
+  for( const Vec & x : { Vec( { 1 , 2 } ) , Vec( { -0.5 , 3 } ) ,
+                         Vec( { 2 , -1 } ) } ) {
+   for( Index j = 0 ; j < x.size() ; ++j )
+    bx[ j ].set_value( x[ j ] );
+   c.evaluate( y.data() );
+   double w2 = 0 , xqx = 0;
+   for( Index r = 2 ; r < y.size() ; ++r )
+    w2 += y[ r ] * y[ r ];
+   for( Index j = 0 ; j < 2 ; ++j )
+    for( Index k = 0 ; k < 2 ; ++k )
+     xqx += D.hQ[ 0 ]( j , k ) * x[ j ] * x[ k ];
+   double cx = 0;
+   for( Index j = 0 ; j < 2 ; ++j )
+    cx += D.hCq( 0 , j ) * x[ j ];
+   CHECK( std::abs( w2 - xqx ) <= 1e-12 * ( 1 + xqx ) );
+   CHECK( ( std::abs( y[ 0 ] - ( D.heq[ 0 ] - cx ) ) <= 1e-12 ) &&
+          ( y[ 1 ] == 1 ) );
+   }
+ }
+ std::cout << " the factor of a Q that is not diagonal"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ // each cone with the exact auxiliary columns: the first linear rows of
+ // the sum-exp rows 0 and 1 and of the p-norm rows 0, 1 and 2 of
+ // "hard_lift" are 0, 1, 2, 4 and 8 [see HQPBlock::get_lift_rows()]
+ e0 = errors;
+ const std::vector< Index > lr = { Inf_i , Inf_i , 0 , 1 , 2 , 4 , 8 };
+ CHECK( cones_exact( cb , lr ) );
+ std::cout << " each row holds iff its cones and its linear rows do"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ // no cut, and cut_rows_hold() true, at a point that violates all the
+ // rows, which are the inner Solver's
+ e0 = errors;
+ {
+  set_point( cb , Vec( { 3 , 2 } ) );
+  CHECK( ! cb.is_feasible() );
+  auto all = Configuration::deserialize( "dynamic-all.txt" );
+  cb.generate_dynamic_constraints( all );
+  CHECK( cb.get_cut_rows().empty() && cb.cut_rows_hold( all ) );
+  delete all;
+  }
+ std::cout << " no separation" << ( errors == e0 ? " -> OK" : " -> KO" )
+           << std::endl;
+
+ // the Modification of the setters: each changes only the cones and the
+ // linear rows of the rows that change, and the cones are those of the
+ // new data, as those of a new HQPBlock
+ e0 = errors;
+ {
+  auto s = new FakeSolver();
+  cb.register_Solver( s );
+  ConeCount c;
+
+  // e: the first entry of g of the cone of each row that changes
+  cb.set_hard_eq( { 4 , 1 } );
+  c = cone_count( s );
+  CHECK( ( c.cnst == 1 ) && ( c.nrows == 1 ) && ( c.other == 0 ) &&
+         ( c.rhs == 0 ) );
+  CHECK( cb.get_rsoc_cones()[ 0 ].get_constant_term()[ 0 ] == 4 );
+
+  // Cq: the row 0 of F of each cone that changes, with the column added
+  // to the cone of row 1, which had no linear part
+  auto Cq = cb.get_hard_rows().Cq;
+  Cq.coeffRef( 0 , 0 ) = 2;
+  Cq.coeffRef( 1 , 0 ) = -1;
+  cb.set_hard_Cq( Cq );
+  c = cone_count( s );
+  CHECK( ( c.rows == 2 ) && ( c.added == 1 ) && ( c.cnst == 0 ) &&
+         ( c.other == 0 ) );
+
+  // u and l of a sum-exp or a p-norm row: its linear row only
+  cb.set_hard_se( { 9 , 3 } );
+  cb.set_hard_pn( { 4 , 1.5 , 2 } );
+  c = cone_count( s );
+  CHECK( ( c.rhs == 2 ) && ( c.cnst == 0 ) && ( c.rows == 0 ) &&
+         ( c.added == 0 ) && ( c.other == 0 ) );
+  auto L = cb.get_hard_rows().SEl;
+  L.coeffRef( 1 , 0 ) = 0.5;
+  cb.set_hard_SEl( L );
+  c = cone_count( s );
+  CHECK( ( c.cnst == 0 ) && ( c.rows == 0 ) && ( c.added == 0 ) &&
+         ( c.rhs == 0 ) && ( c.other > 0 ) );
+
+  // b: the entry of g of each term that changes, of the second-order cone
+  // in one call, the two linear rows of a term of a 1-norm row
+  cb.set_hard_SEb( { { 0.1 , 0.2 } , { 0 } } );
+  c = cone_count( s );
+  CHECK( ( c.cnst == 1 ) && ( c.nrows == 1 ) && ( c.other == 0 ) );
+  CHECK( std::abs( cb.get_exp_cones()[ 1 ].get_constant_term()[ 2 ] -
+                   ( 0.2 + std::log( 2.0 ) ) ) < 1e-15 );
+  cb.set_hard_PNb( { { 0 , 2 , -1 } , { 1 } , { 1 , -1 } } );
+  c = cone_count( s );
+  CHECK( ( c.cnst == 2 ) && ( c.nrows == 3 ) && ( c.rhs == 2 ) &&
+         ( c.other == 0 ) );
+  CHECK( ( cb.get_pow_cones()[ 1 ].get_constant_term()[ 2 ] == 2 ) &&
+         ( cb.get_soc_cones()[ 0 ].get_constant_term() ==
+           Vec( { 0 , 1 , -1 } ) ) );
+  cb.set_hard_PNb( cb.get_hard_rows().PNb );
+  CHECK( cone_count( s ).cnst == 0 );
+
+  // the same as an HQPBlock of the new data
+  Data N = D;
+  N.heq = { 4 , 1 };
+  N.hCq( 0 , 0 ) = 2;
+  N.hCq( 1 , 0 ) = -1;
+  N.hse = { 9 , 3 };
+  N.hpn = { 4 , 1.5 , 2 };
+  N.hSEl( 1 , 0 ) = 0.5;
+  N.hSEb = { { 0.1 , 0.2 } , { 0 } };
+  N.hPNb = { { 0 , 2 , -1 } , { 1 } , { 1 , -1 } };
+  HQPBlock nb;
+  cone_block( nb , N , "block-cones.txt" );
+  for( const Vec & x : { Vec( { 1 , 2 } ) , Vec( { -0.5 , 3 } ) ,
+                         Vec( { 2 , -1 } ) } ) {
+   const Vec ax = exact_aux( nb , x );
+   for( auto * b : { & cb , & nb } ) {
+    auto & bx = x_of( *b );
+    for( Index j = 0 ; j < x.size() ; ++j )
+     bx[ j ].set_value( x[ j ] );
+    set_aux( *b , ax );
+    }
+   const auto agree = [ & ]( const auto & v1 , const auto & v2 ) {
+    if( v1.size() != v2.size() )
+     return( false );
+    for( Index h = 0 ; h < v1.size() ; ++h ) {
+     std::vector< double > y1( v1[ h ].get_dimension() ) ,
+                           y2( v2[ h ].get_dimension() );
+     if( y1.size() != y2.size() )
+      return( false );
+     v1[ h ].evaluate( y1.data() );
+     v2[ h ].evaluate( y2.data() );
+     for( Index r = 0 ; r < y1.size() ; ++r )
+      if( std::abs( y1[ r ] - y2[ r ] ) > 1e-12 * ( 1 + std::abs( y2[ r ] ) ) )
+       return( false );
+     }
+    return( true );
+    };
+   CHECK( agree( cb.get_rsoc_cones() , nb.get_rsoc_cones() ) &&
+          agree( cb.get_exp_cones() , nb.get_exp_cones() ) &&
+          agree( cb.get_pow_cones() , nb.get_pow_cones() ) &&
+          agree( cb.get_soc_cones() , nb.get_soc_cones() ) );
+   for( Index r = 0 ; r < nb.get_lift_rows().size() ; ++r )
+    CHECK( std::abs( lift_slack( cb , cb.get_lift_rows()[ r ] , x , ax ) -
+                     lift_slack( nb , nb.get_lift_rows()[ r ] , x , ax ) )
+           <= 1e-12 );
+   }
+  CHECK( cones_exact( cb , lr ) );
+
+  // nothing with eNoMod
+  cb.set_hard_eq( { 3 , 1 } , eNoMod );
+  cb.set_hard_PNb( { { 0 , 1 , -1 } , { 0.5 } , { 0 , 0 } } , eNoMod );
+  CHECK( s->get_Modification_list().empty() );
+  cb.unregister_Solvers( true );
+  }
+ std::cout << " the Modification of the changes of the data"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ // refused: a kind both cones and cuts, the bits of the Variable and of
+ // the Constraint that differ, a Q that is not positive semidefinite;
+ // nothing is generated
+ e0 = errors;
+ {
+  auto stvv = Configuration::deserialize( "static-lift.txt" );
+  auto stcc = Configuration::deserialize( "static-cuts.txt" );
+  auto cuts = Configuration::deserialize( "static-cones-cuts.txt" );
+  const auto fresh = [ & ]( HQPBlock & b , const Data & d ,
+                            const std::string & bcf ) {
+   load( b , d );
+   b.set_BlockConfig( dynamic_cast< BlockConfig * >(
+                                        Configuration::deserialize( bcf ) ) );
+   };
+  HQPBlock b1 , b2 , b3 , b4;
+  fresh( b1 , D , "block-cones.txt" );  // 16 and 32 with 1 and 2
+  CHECK( throws< std::invalid_argument >( [ & ]() {
+          b1.generate_abstract_variables( stvv ); } ) );
+  CHECK( b1.get_x().empty() );
+  fresh( b2 , D , "block-cones.txt" );  // 8 with 1
+  b2.generate_abstract_variables();
+  CHECK( throws< std::invalid_argument >( [ & ]() {
+          b2.generate_abstract_constraints( cuts ); } ) );
+  CHECK( b2.get_eq().empty() && b2.get_rsoc_cones().empty() );
+  fresh( b3 , D , "block-cones.txt" );  // 16 and 32 not in stcc
+  b3.generate_abstract_variables();
+  CHECK( throws< std::invalid_argument >( [ & ]() {
+          b3.generate_abstract_constraints( stcc ); } ) );
+  fresh( b4 , D , "block-cone-quad.txt" );  // 8 with 4 of static_variables
+  b4.generate_abstract_variables( stvv );
+  CHECK( throws< std::invalid_argument >( [ & ]() {
+          b4.generate_abstract_constraints(); } ) );
+  for( int h = 0 ; h < 2 ; ++h ) {
+   Data Q = quad_data();
+   Q.hQ[ 0 ] << 1 , 0 ,
+                0 , -1;
+   if( h )
+    Q.hQ[ 0 ] << 1 , 2 ,
+                 2 , 1;
+   HQPBlock bq;
+   fresh( bq , Q , "block-cone-quad.txt" );
+   bq.generate_abstract_variables();
+   CHECK( throws< std::invalid_argument >( [ & ]() {
+           bq.generate_abstract_constraints(); } ) );
+   CHECK( bq.get_eq().empty() && bq.get_rsoc_cones().empty() );
+   }
+  delete cuts;
+  delete stcc;
+  delete stvv;
+  }
+ std::cout << " the refused bits and Q" << ( errors == e0 ? " -> OK" :
+                                             " -> KO" ) << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
 
 int main( int argc , char ** argv )
 {
@@ -4497,6 +4913,7 @@ int main( int argc , char ** argv )
  test_conic_rows();
  test_cut_rows();
  test_lifted_cuts();
+ test_cone_rows();
  test_lazy_rows();
  test_hard_setters();
  test_reg_weights();

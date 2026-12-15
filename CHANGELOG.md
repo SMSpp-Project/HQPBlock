@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the nonlinear hard rows of an `HQPBlock` can be imposed as the
+  `ConeConstraint` of the core, for an inner Solver that takes cones
+  (MOSEK, Clarabel), with bits 8, 16 and 32 of the `static_constraints`
+  `Configuration` of its `BlockConfig`: the quadratic rows in the rotated
+  second-order cone (static group `"hard_rsoc"`), through a factor `L_i' L_i
+  = Q_i` of their `Q` (its square root if diagonal, its eigenvectors
+  otherwise, a row whose `Q` is not positive semidefinite being refused),
+  the terms of the sum-exp rows in the exponential cone (`"hard_exp"`), and
+  those of the p-norm rows in the power cone of `alpha = 1 / p`
+  (`"hard_pow"`) or, for `p = 2`, the whole row in the second-order cone
+  (`"hard_soc"`), these two on the auxiliary columns of the lifted
+  formulation with its linear rows (two for each term if `p = 1`, which
+  has no cone); no cut of these rows is ever separated, the setters of
+  their data change the cones in place, `is_feasible()` checks them, and
+  `is_cone()`, `get_cone_first()` and `get_rsoc_cones()`, ... give them;
+  bits 16 and 32 are refused with bits 1 and 2 of `static_variables`, and
+  bit 8 with bit 1 of `static_constraints` and bit 4 of `static_variables`
+
 - `HQPDAQPSolver`, built if DAQP is found with `daqp_set_soft_weights()`:
   it solves the whole hierarchy of an `HQPBlock` with linear hard rows
   level by level on one workspace of DAQP, as `daqp_hiqp()` does, keeps it

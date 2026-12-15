@@ -39,6 +39,8 @@
 
 #include "ColVariable.h"
 
+#include "ConeConstraint.h"
+
 #include "DQuadFunction.h"
 
 #include "FRealObjective.h"
@@ -287,7 +289,13 @@ class HQPLevelBlock : public Block
  * in the space of \f$ x \f$, one for each row, or, in the lifted
  * (extended) formulation that the BlockConfig may ask for [see
  * generate_abstract_variables()], one for each term of a separable row,
- * each term having its own auxiliary column.
+ * each term having its own auxiliary column. Alternatively, the
+ * BlockConfig may ask for each kind of nonlinear hard row as the explicit
+ * cones of ConeConstraint [see generate_abstract_constraints()]: a rotated
+ * second-order cone for a quadratic row, and the lifted formulation of a
+ * sum-exp or a p-norm row with an exponential or a power cone for each
+ * term (a second-order cone for a 2-norm), which only the inner Solver that
+ * take cones can solve, with no loop of solves for these rows.
  *
  * The data \f$ A_p \f$, \f$ b_p \f$, \f$ C_p \f$, \f$ d_p \f$ and the
  * weights can be changed with the methods of the class [see set_b() and the
@@ -412,7 +420,8 @@ class HQPBlock : public HQPLevelBlock
   * \f$, PNp[ i ] the exponent \f$ p_i \geq 1 \f$ (finite), PNs the scales
   * \f$ s_i > 0 \f$ (empty meaning all ones), the row i of PNl the vector
   * \f$ l_i \f$ and pn[ i ] the right-hand side \f$ u_i \f$. These rows
-  * are imposed by cuts only [see generate_dynamic_constraints()]. */
+  * are imposed by cuts [see generate_dynamic_constraints()] or by cones,
+  * as the BlockConfig says [see generate_abstract_constraints()]. */
 
  struct HardRows
  {
@@ -639,6 +648,17 @@ class HQPBlock : public HQPLevelBlock
   *   mixed-integer convex programming", IPCO 2016, LNCS 9682:102-113, doi
   *   10.1007/978-3-319-33461-5_9.
   *
+  * The cone form of the sum-exp and of the p-norm rows [see
+  * generate_abstract_constraints()] has the same auxiliary columns, all of
+  * these rows being lifted, those with no term too, but those of a p-norm
+  * row with \f$ p_i = 2 \f$, which has \f$ t_i \f$ only. It is asked
+  * for by the bits 16 and 32 of the static_constraints Configuration of
+  * the BlockConfig, which this method reads, so that one bit gives both
+  * the columns and the cones; the bit 16 together with the bit 1 here, or
+  * the bit 32 together with the bit 2, is refused (the
+  * std::invalid_argument exception, before anything is generated), a kind
+  * of row being either cones or cuts.
+  *
   * The columns of row i of kind k are get_lift_terms( k , i ) in
   * get_lift_vars() from get_lift_first( k , i ) on, followed by \f$ t_i
   * \f$ for a p-norm row. */
@@ -678,10 +698,72 @@ class HQPBlock : public HQPLevelBlock
   * \infty \f$ if there are none), always in the model; bit 4 without bit
   * 2 is refused (the std::invalid_argument exception). The linear rows of
   * the lifted hard rows [see generate_abstract_variables()] make the
-  * static group "hard_lift". Then come the dynamic groups: "link" [see
-  * get_link_rows()], empty, "hard_cuts", the cuts of the nonlinear hard
-  * rows, and "hard_lazy", the lazy hard rows, empty [see
-  * generate_dynamic_constraints()].
+  * static group "hard_lift".
+  *
+  * The bits 8, 16 and 32 (none by default) ask for the quadratic, the
+  * sum-exp and the p-norm hard rows, respectively, as cones [see
+  * ConeConstraint], i.e., \f$ y = F x + g \in K \f$ (each cone in the
+  * static group of its class, which is there only if it is not empty):
+  *
+  * - with bit 8, "hard_quad" is empty and each quadratic row is the
+  *   RotatedSOConeConstraint (group "hard_rsoc")
+  *   \f[
+  *     ( e_i - c_i^\top x \,,\, 1 \,,\, L_i^\top x ) \;\;,\qquad
+  *     2 ( e_i - c_i^\top x ) \geq \| L_i^\top x \|^2 = x^\top Q_i x
+  *     \;\;,
+  *   \f]
+  *   where \f$ Q_i = L_i L_i^\top \f$ on the columns \f$ J_i \f$ of the
+  *   entries of \f$ Q_i \f$: \f$ L_i^\top = \mathrm{diag}( ( Q_i
+  *   )_{jj}^{1/2} ) \f$ if \f$ Q_i \f$ is diagonal, otherwise
+  *   \f$ \lambda^{1/2} v^\top \f$ for each eigenpair \f$ ( \lambda , v )
+  *   \f$ of \f$ Q_i \f$ on \f$ J_i \f$ with \f$ \lambda > \delta
+  *   \lambda_{\max} \f$, \f$ \delta = 10^{-6} \f$, the row being
+  *   refused (the std::invalid_argument exception) if an eigenvalue is
+  *   below \f$ - \delta \lambda_{\max} \f$, i.e., if \f$ Q_i \f$ is not
+  *   positive semidefinite; no auxiliary column is needed;
+  *
+  * - with bit 16, each sum-exp row is the linear row \f$ \sum_k s_{ik} +
+  *   l_i^\top x \leq u_i \f$ of "hard_lift" [see
+  *   generate_abstract_variables()] and, for each term, the
+  *   ExponentialConeConstraint (group "hard_exp")
+  *   \f[
+  *     ( s_{ik} \,,\, 1 \,,\, a_{ik}^\top x + b_{ik} + \log c_{ik} )
+  *     \;\;,\qquad s_{ik} \geq c_{ik} \exp( a_{ik}^\top x + b_{ik} )
+  *     \;\;;
+  *   \f]
+  *
+  * - with bit 32, each p-norm row is the linear rows \f$ s_i t_i +
+  *   l_i^\top x \leq u_i \f$ and, if \f$ p_i \neq 2 \f$, \f$ \sum_k
+  *   r_{ik} - t_i \leq 0 \f$ of "hard_lift" and, with \f$ z_{ik} =
+  *   a_{ik}^\top x + b_{ik} \f$, for \f$ p_i > 1 \f$, \f$ p_i \neq 2
+  *   \f$, the PowerConeConstraint of \f$ \alpha = 1 / p_i \f$ of each term
+  *   (group "hard_pow")
+  *   \f[
+  *     ( r_{ik} \,,\, t_i \,,\, z_{ik} ) \;\;,\qquad
+  *     r_{ik} \geq | z_{ik} |^{p_i} / t_i^{p_i - 1} \;\;,
+  *   \f]
+  *   for \f$ p_i = 2 \f$ the SOConeConstraint \f$ ( t_i \,,\, A_i x +
+  *   b_i ) \f$ (group "hard_soc"), and for \f$ p_i = 1 \f$ the linear
+  *   rows \f$ \pm z_{ik} - r_{ik} \leq 0 \f$ of "hard_lift", exact,
+  *   with no cone.
+  *
+  * The bits 16 and 32 are read from the BlockConfig by
+  * generate_abstract_variables(), which makes the auxiliary columns: those
+  * of \p stcc must be the same, or the std::invalid_argument exception is
+  * thrown. Also refused are bit 8 with bit 1, or with bit 4 of the
+  * static_variables [see generate_abstract_variables()], a kind of row
+  * being either cones or cuts. A row in the cone form is no business of
+  * the separation [see generate_dynamic_constraints()], of the initial cuts
+  * and of cut_rows_hold(): it is in the model, as the linear rows are, and
+  * the inner Solver must take its cones, which only some do (e.g.,
+  * MOSEKMILPSolver and ClarabelMILPSolver, the other :MILPSolver refusing
+  * them); a Solver may also refuse quadratic rows together with cones, so
+  * that with bit 16 or 32 the quadratic rows had better be cones or cuts
+  * too.
+  *
+  * Then come the dynamic groups: "link" [see get_link_rows()], empty,
+  * "hard_cuts", the cuts of the nonlinear hard rows, and "hard_lazy", the
+  * lazy hard rows, empty [see generate_dynamic_constraints()].
   *
   * With \f$ h > 0 \f$, "hard_cuts" starts with the initial cuts, a few
   * cuts at points of the boundary of each row that are known without a
@@ -712,9 +794,9 @@ class HQPBlock : public HQPLevelBlock
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// separates the cuts of the nonlinear hard rows at the current x
  /** Adds to the dynamic group "hard_cuts" a linear cut for each nonlinear
-  * hard row \f$ g_i( x ) \leq u_i \f$ imposed by cuts [see
-  * generate_abstract_constraints()] that the current values of the
-  * ColVariable \f$ x \f$ violate, i.e., such that \f$ g_i( x ) - u_i >
+  * hard row \f$ g_i( x ) \leq u_i \f$ imposed by cuts, i.e., not by
+  * cones [see generate_abstract_constraints()], that the current values of
+  * the ColVariable \f$ x \f$ violate, i.e., such that \f$ g_i( x ) - u_i >
   * \tau \max\{ 1 , | u_i | \} \f$. The cut is the linearization
   *
   * \f[
@@ -849,8 +931,10 @@ class HQPBlock : public HQPLevelBlock
   * have slacks, are not checked. With \p useabstract == true (and the
   * abstract representation there), it checks instead all the ColVariable
   * and all the FRowConstraint of the abstract representation, the cuts
-  * included. The tolerance comes from \p fsbc or, if it is not one of the
-  * following, from the is_feasible Configuration of the BlockConfig: a
+  * included, and its ConeConstraint, if any [see
+  * ConeConstraint::is_feasible()]. The tolerance comes from \p fsbc or, if
+  * it is not one of the following, from the is_feasible Configuration of
+  * the BlockConfig: a
   * SimpleConfiguration< double > is the largest violation of a row,
   * relative to \f$ \max\{ 1 , | r | \} \f$ for a right-hand side \f$ r
   * \f$, and a SimpleConfiguration< std::pair< double , int > > is that
@@ -877,7 +961,8 @@ class HQPBlock : public HQPLevelBlock
   * the linear hard rows lazy, it also returns false if one of them that is
   * not in the model is violated beyond \f$ \tau \max\{ 1 , | d_h | \}
   * \f$, i.e., if the separation would add it; those in the model are the
-  * inner Solver's. */
+  * inner Solver's, and so are the rows in the cone form [see
+  * generate_abstract_constraints()], which are not checked. */
 
  [[nodiscard]] bool cut_rows_hold( Configuration * dycc = nullptr ) const;
 
@@ -1142,7 +1227,10 @@ class HQPBlock : public HQPLevelBlock
   * each lifted row in the order of the nonlinear hard rows (the quadratic
   * ones first, then the sum-exp ones, then the p-norm ones), one for a
   * sum-exp or a quadratic row and two for a p-norm one [see
-  * generate_abstract_variables()]. */
+  * generate_abstract_variables()]; in the cone form [see
+  * generate_abstract_constraints()], one for a p-norm row with \f$ p_i = 2
+  * \f$, and, with \f$ p_i = 1 \f$, the two then \f$ z_{ik} - r_{ik} \leq
+  * 0 \f$ and \f$ - z_{ik} - r_{ik} \leq 0 \f$ for each term. */
 
  [[nodiscard]] const std::vector< FRowConstraint > & get_lift_rows( void )
   const { return( v_lrow ); }
@@ -1158,10 +1246,61 @@ class HQPBlock : public HQPLevelBlock
   }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns true if the nonlinear hard rows of kind k are cones
+ /** Returns true if the nonlinear hard rows of kind \p k are in the cone
+  * form [see generate_abstract_constraints()], as decided when the
+  * Constraint are generated (for the quadratic rows) and when the Variable
+  * are (for the others); all the rows of a kind are, or none, and \p i is
+  * only checked to be one of them. */
+
+ [[nodiscard]] bool is_cone( hard_row_kind k , Index i ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the first cone of the nonlinear hard row i of kind k
+ /** Returns the position of the first ConeConstraint of the nonlinear hard
+  * row i of kind \p k in the vector of its class, get_rsoc_cones() for a
+  * quadratic row, get_exp_cones() for a sum-exp one, get_pow_cones() or
+  * get_soc_cones() for a p-norm one with \f$ p_i \neq 2 \f$ or \f$ p_i =
+  * 2 \f$, the cones of its terms following in order; Inf< Index >() if the
+  * row has no cone, i.e., if it is not in the cone form, or if it has no
+  * term, or if it is a p-norm row with \f$ p_i = 1 \f$. */
+
+ [[nodiscard]] Index get_cone_first( hard_row_kind k , Index i ) const {
+  const Index r = nl_row( k , i );
+  return( r < v_cone_first.size() ? v_cone_first[ r ] : Inf< Index >() );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the cones of the quadratic hard rows (the group "hard_rsoc")
+
+ [[nodiscard]] const std::vector< RotatedSOConeConstraint > &
+  get_rsoc_cones( void ) const { return( v_rsoc ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the cones of the sum-exp hard rows (the group "hard_exp")
+
+ [[nodiscard]] const std::vector< ExponentialConeConstraint > &
+  get_exp_cones( void ) const { return( v_exp ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the power cones of the p-norm hard rows (the group "hard_pow")
+
+ [[nodiscard]] const std::vector< PowerConeConstraint > &
+  get_pow_cones( void ) const { return( v_pow ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the second-order cones of the 2-norm rows (the group "hard_soc")
+
+ [[nodiscard]] const std::vector< SOConeConstraint > &
+  get_soc_cones( void ) const { return( v_soc ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// returns the number of terms of the lifted row i of kind k
  /** Returns the number of terms, hence of auxiliary columns \f$ s_{ik} \f$
   * or \f$ r_{ik} \f$, of the lifted row i of kind \p k, which must be
-  * lifted [see is_lifted()]. */
+  * lifted [see is_lifted()]; 0 for a p-norm row with \f$ p_i = 2 \f$ in
+  * the cone form, which has \f$ t_i \f$ only [see
+  * generate_abstract_variables()]. */
 
  [[nodiscard]] Index get_lift_terms( hard_row_kind k , Index i ) const;
 
@@ -1399,7 +1538,10 @@ class HQPBlock : public HQPLevelBlock
   * are imposed by cuts, the right-hand sides of their cuts are shifted by
   * the change [see generate_dynamic_constraints()], each by Modification
   * according to \p issueMod; that of the linear row of a lifted row
-  * changes instead [see generate_abstract_variables()]. */
+  * changes instead [see generate_abstract_variables()], and in the cone
+  * form [see generate_abstract_constraints()] the first entry \f$ e_i \f$
+  * of the constant \f$ g \f$ of the cone of the row, by
+  * ConeConstraint::set_constant_term() (a change of its sides). */
 
  void set_hard_eq( const Vec_double & e , ModParam issueMod = eModBlck );
 
@@ -1413,7 +1555,8 @@ class HQPBlock : public HQPLevelBlock
   * new \f$ u_i \f$ is not positive, are removed instead, as by
   * Block::remove_dynamic_constraints() with \p issueMod. Of a lifted row,
   * the right-hand side of its linear row changes instead, the cuts of its
-  * terms being independent of \f$ u_i \f$. */
+  * terms being independent of \f$ u_i \f$; so is a row in the cone form,
+  * whose cones do not change. */
 
  void set_hard_se( const Vec_double & u , ModParam issueMod = eModBlck );
 
@@ -1422,7 +1565,7 @@ class HQPBlock : public HQPLevelBlock
  /** Changes the right-hand sides \f$ u_i \f$ of the p-norm hard rows into
   * \p u, the right-hand sides of their cuts being shifted by the change,
   * each by Modification according to \p issueMod; that of the linear row
-  * of a lifted row changes instead. */
+  * of a lifted row (also in the cone form) changes instead. */
 
  void set_hard_pn( const Vec_double & u , ModParam issueMod = eModBlck );
 
@@ -1439,7 +1582,12 @@ class HQPBlock : public HQPLevelBlock
   * by Modification according to \p issueMod. Of a lifted row, the
   * coefficients of its linear row change instead, the cuts of its terms
   * being independent of \f$ c_i \f$; the same holds for set_hard_SEl()
-  * and set_hard_PNl(). */
+  * and set_hard_PNl(), also in the cone form [see
+  * generate_abstract_constraints()]. In the cone form, the first row
+  * \f$ - c_i^\top x \f$ of the cone of each quadratic row that changes is
+  * written again by ConeConstraint::set_rows(), the new columns being first
+  * added to it by ConeConstraint::add_variables(), by Modification
+  * according to \p issueMod. */
 
  void set_hard_Cq( const SparseMatrix & Cq , ModParam issueMod = eModBlck );
 
@@ -1472,7 +1620,10 @@ class HQPBlock : public HQPLevelBlock
   * of a lifted row is linear in \f$ b_{ik} \f$ [see
   * generate_dynamic_constraints()]: its right-hand side is shifted
   * instead, by Modification according to \p issueMod, as for
-  * set_hard_PNb(). */
+  * set_hard_PNb(). In the cone form [see generate_abstract_constraints()],
+  * the last entry \f$ b_{ik} + \log c_{ik} \f$ of the constant \f$ g \f$
+  * of the cone of each term that changes is written again by
+  * ConeConstraint::set_constant_term() (a change of its sides). */
 
  void set_hard_SEb( const std::vector< Vec_double > & b ,
                     ModParam issueMod = eModBlck );
@@ -1485,7 +1636,13 @@ class HQPBlock : public HQPLevelBlock
   * generate_dynamic_constraints()] stays valid with \f$ b'_i \f$ in place
   * of \f$ b_i \f$, since \f$ \| w \|_q \leq 1 \f$: its right-hand side
   * is shifted by \f$ s_i w^\top ( b_i - b'_i ) \f$, scaled, by
-  * Modification according to \p issueMod. */
+  * Modification according to \p issueMod. In the cone form [see
+  * generate_abstract_constraints()], the entries of the constant \f$ g \f$
+  * of the cones that are the \f$ b_{ik} \f$ that change are written again
+  * by ConeConstraint::set_constant_term(), one call for the second-order
+  * cone of a row with \f$ p_i = 2 \f$, one for the power cone of each
+  * term otherwise, and the right-hand sides of the two linear rows of each
+  * term change if \f$ p_i = 1 \f$. */
 
  void set_hard_PNb( const std::vector< Vec_double > & b ,
                     ModParam issueMod = eModBlck );
@@ -1725,6 +1882,24 @@ class HQPBlock : public HQPLevelBlock
  void lift_rows( void );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the cones of the nonlinear hard rows in the cone form
+ /** Builds the ConeConstraint of the nonlinear hard rows in the cone form
+  * [see generate_abstract_constraints()] out of the data, with eNoMod,
+  * \p Lt[ i ] being the matrix \f$ L_i^\top \f$ of the quadratic row i if
+  * those are cones (\p Lt empty otherwise). */
+
+ void cone_rows( const std::vector< SparseMatrix > & Lt );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// writes again the first row of the cone of the quadratic row i
+ /** Writes again the row 0 of F of the cone of the quadratic hard row i,
+  * i.e., \f$ - c_i^\top x \f$ with the current Cq, the columns not yet
+  * active in it being added first, by Modification according to \p
+  * issueMod. */
+
+ void set_cone_linear( Index i , ModParam issueMod );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// a cut of a nonlinear hard row, as kept in v_row_cuts
  struct CutRef;
 
@@ -1857,6 +2032,19 @@ class HQPBlock : public HQPLevelBlock
  std::vector< std::vector< Index > > v_lift_x;
 
  int f_lift_bits = 0;  ///< the bits of the lifted formulation, if any
+
+ /// the bits 8, 16 and 32 of the cone form, if any: 16 and 32 decided with
+ /// the Variable, 8 with the Constraint
+ int f_cone_bits = 0;
+
+ std::vector< RotatedSOConeConstraint > v_rsoc;  ///< "hard_rsoc"
+ std::vector< ExponentialConeConstraint > v_exp;  ///< "hard_exp"
+ std::vector< PowerConeConstraint > v_pow;        ///< "hard_pow"
+ std::vector< SOConeConstraint > v_soc;           ///< "hard_soc"
+
+ /// for each nonlinear hard row, in the order of nl_row(), its first cone
+ /// in the vector of its class, Inf< Index >() if none
+ std::vector< Index > v_cone_first;
 
  bool f_quad_cuts = false;  ///< true if the quadratic hard rows are cuts
  bool f_lazy_hard = false;  ///< true if the linear hard rows are lazy

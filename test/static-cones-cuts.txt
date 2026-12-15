@@ -1,0 +1,17 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - static-cones-cuts.txt - - - - - - - - - - - - - -
+#
+# The static_constraints of an HQPBlock that the unit test passes to it
+# to see them refused [see HQPBlock::generate_abstract_constraints()]:
+# the quadratic hard rows both as cuts and as cones.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<int>  # exact type of the Configuration object
+
+57  # bits 1 and 8 (refused), 16 and 32
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - END static-cones-cuts.txt - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
