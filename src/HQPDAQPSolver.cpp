@@ -632,8 +632,19 @@ int HQPDAQPSolver::solve_levels( int & iters )
     }
    }
 
+  // a level that DAQP gives up as cycling is resumed from its working set
+  // with 10 and then 100 times as many cycles allowed
   exitflag = daqp_ldp( work );
   iters += work->iterations;
+  const int cycle_tol = work->settings->cycle_tol;
+  for( int retry = 0 ; ( exitflag == DAQP_EXIT_CYCLE ) && ( retry < 2 ) ;
+       ++retry ) {
+   work->settings->cycle_tol = 10 * std::max( work->settings->cycle_tol ,
+                                              1 );
+   exitflag = daqp_ldp( work );
+   iters += work->iterations;
+   }
+  work->settings->cycle_tol = cycle_tol;
   if( exitflag < 0 )
    break;
   if( iters >= work->settings->iter_limit ) {

@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   previous working set (`intWarmStart`); its results are those of an
   `HQPSolver` with `intProxCenter` 0, with the same solution at every level
   (the slack of an equality row is fixed on both sides, not only on the
-  violated one as in `daqp_hiqp()`)
+  violated one as in `daqp_hiqp()`); a level that DAQP gives up as
+  cycling is resumed with 10 and then 100 times as many cycles allowed
 - `HQPBlockMod`, the physical `Modification` that an `HQPBlock` issues
   when the data of its linear rows change (`set_A()`, `set_b()`,
   `set_hard_C()`, ...), whatever its abstract representation, which may
