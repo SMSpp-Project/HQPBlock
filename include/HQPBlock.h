@@ -1891,6 +1891,22 @@ class HQPBlock : public HQPLevelBlock
  void cone_rows( const std::vector< SparseMatrix > & Lt );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// relaxes the epigraph rows of the levels still off
+ /** Relaxes (and enforces again) the cones and the lifted rows of each
+  * nonlinear hard row in the cone form that is the epigraph of a column
+  * x_j, i.e., whose linear part is - l x_j with l > 0 and x_j in no other
+  * hard row, according as the first level with x_j in its rows is kOff:
+  * then x_j is in no row enforced, hence the hard row holds whatever the
+  * other columns are and cuts nothing off, while x_j and the columns of its
+  * cones grow with no bound and no cost, an unbounded set of optimal
+  * solutions on which an interior point method may not converge (e.g.,
+  * MOSEK stops on MSK_RES_TRM_STALL with the p-norm rows of the objectives
+  * of the lower levels of a case of TROTS). The Modification are issued
+  * according to \p issueMod. */
+
+ void relax_epigraphs( ModParam issueMod );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// writes again the first row of the cone of the quadratic row i
  /** Writes again the row 0 of F of the cone of the quadratic hard row i,
   * i.e., \f$ - c_i^\top x \f$ with the current Cq, the columns not yet
@@ -2045,6 +2061,12 @@ class HQPBlock : public HQPLevelBlock
  /// for each nonlinear hard row, in the order of nl_row(), its first cone
  /// in the vector of its class, Inf< Index >() if none
  std::vector< Index > v_cone_first;
+
+ /// for each nonlinear hard row, in the order of nl_row(), the first level
+ /// with its epigraph column in its rows, Inf< Index >() if none or if it
+ /// is not an epigraph row in the cone form [see relax_epigraphs()]
+ std::vector< Index > v_epi_level;
+ bool f_epi_known = false;  ///< true if v_epi_level is up to date
 
  bool f_quad_cuts = false;  ///< true if the quadratic hard rows are cuts
  bool f_lazy_hard = false;  ///< true if the linear hard rows are lazy

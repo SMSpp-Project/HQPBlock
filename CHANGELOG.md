@@ -25,7 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   their data change the cones in place, `is_feasible()` checks them, and
   `is_cone()`, `get_cone_first()` and `get_rsoc_cones()`, ... give them;
   bits 16 and 32 are refused with bits 1 and 2 of `static_variables`, and
-  bit 8 with bit 1 of `static_constraints` and bit 4 of `static_variables`
+  bit 8 with bit 1 of `static_constraints` and bit 4 of `static_variables`;
+  the cones and the linear rows of a row that is the epigraph of a column
+  `x_j` (its linear part `- l x_j`, `l > 0`, `x_j` in no other hard row)
+  are relaxed while the first level with `x_j` in its rows is off, since
+  the row cuts nothing off then and its columns would grow with no bound,
+  on which MOSEK stops (`MSK_RES_TRM_STALL` on Head-and-Neck_05 of TROTS)
 
 - `HQPDAQPSolver`, built if DAQP is found with `daqp_set_soft_weights()`:
   it solves the whole hierarchy of an `HQPBlock` with linear hard rows

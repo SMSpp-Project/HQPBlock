@@ -31,7 +31,9 @@ time, and removing those that stay inactive; or, for a conic inner Solver
 a quadratic row in the rotated second-order cone, through a factor of its
 `Q`, each term of a sum of exponentials in the exponential cone and each
 term of a p-norm in the power cone (or the whole row in the second-order
-cone for `p = 2`). The linear hard inequality
+cone for `p = 2`), a row that only bounds a column of the objectives of
+the levels still to come being relaxed until their turn. The linear hard
+inequality
 rows can also be lazy, i.e., each one enters the model only once the
 current `x` violates it, the most violated first, which pays when they are
 many and few of them are active at the optimum (e.g., the dose of each

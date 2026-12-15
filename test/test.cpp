@@ -4698,6 +4698,56 @@ static void test_cone_rows( void )
  std::cout << " the factor of a Q that is not diagonal"
            << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
 
+ // the epigraph row || ( x_0 , x_1 ) ||_3 - x_2 <= 0, x_2 being only in
+ // the task x_2 <= 0 of level 1: its cone and its linear rows are relaxed
+ // while level 1 is off, and only then; the rows of cut_data() are no
+ // epigraph rows, and are never relaxed
+ e0 = errors;
+ {
+  Data E;
+  E.n = 3;
+  Mat A0( 1 , 3 ) , C1( 1 , 3 ) , P( 2 , 3 );
+  A0 << 1 , 1 , 0;
+  C1 << 0 , 0 , 1;
+  P << 1 , 0 , 0 ,
+       0 , 1 , 0;
+  E.A = { A0 , Mat( 0 , 3 ) };
+  E.b = { { 2 } , {} };
+  E.C = { Mat( 0 , 3 ) , C1 };
+  E.d = { {} , { 0 } };
+  E.hPN = { P };
+  E.hPNb = { { 0 , 0 } };
+  E.hPNp = { 3 };
+  E.hPNs = { 1 };
+  E.hPNl = Mat( 1 , 3 );
+  E.hPNl << 0 , 0 , -1;
+  E.hpn = { 0 };
+  HQPBlock eb;
+  cone_block( eb , E , "block-cones.txt" );
+  const auto relaxed = [ & ]( const HQPBlock & blk ) {
+   Index nr = 0;
+   for( const auto & c : blk.get_pow_cones() )
+    nr += c.is_relaxed();
+   for( const auto & c : blk.get_lift_rows() )
+    nr += c.is_relaxed();
+   return( nr );
+   };
+  eb.reset_levels( true , eNoMod );
+  CHECK( ( eb.get_pow_cones().size() == 2 ) && ( relaxed( eb ) == 4 ) );
+  eb.next_level( 0 , eNoMod );
+  CHECK( relaxed( eb ) == 0 );
+  eb.reset_levels( true , eNoMod );
+  CHECK( relaxed( eb ) == 4 );
+  eb.reset_levels( false , eNoMod );
+  CHECK( relaxed( eb ) == 0 );
+  HQPBlock nb;
+  cone_block( nb , D , "block-cones.txt" );
+  nb.reset_levels( true , eNoMod );
+  CHECK( relaxed( nb ) == 0 );
+ }
+ std::cout << " the epigraph rows relaxed while their level is off"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
  // each cone with the exact auxiliary columns: the first linear rows of
  // the sum-exp rows 0 and 1 and of the p-norm rows 0, 1 and 2 of
  // "hard_lift" are 0, 1, 2, 4 and 8 [see HQPBlock::get_lift_rows()]

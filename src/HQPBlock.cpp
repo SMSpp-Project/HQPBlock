@@ -1329,6 +1329,10 @@ void HQPBlock::generate_abstract_constraints( Configuration * stcc )
  if( ! v_hbox.empty() )
   set_hard_bounds( eNoMod );
 
+ // the epigraph rows of the levels still off are relaxed
+ f_epi_known = false;
+ relax_epigraphs( eNoMod );
+
  add_static_constraint( v_heq , "hard_eq" );
  add_static_constraint( v_hin , "hard_ineq" );
  add_static_constraint( v_hqd , "hard_quad" );
@@ -1981,6 +1985,8 @@ void HQPBlock::set_A( Index p , const SparseMatrix & A , ModParam issueMod )
   throw( std::invalid_argument( "HQPBlock::set_A: wrong size" ) );
 
  set_rows( true , p , & A , issueMod );
+ f_epi_known = false;
+ relax_epigraphs( issueMod );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -1992,6 +1998,8 @@ void HQPBlock::set_C( Index p , const SparseMatrix & C , ModParam issueMod )
   throw( std::invalid_argument( "HQPBlock::set_C: wrong size" ) );
 
  set_rows( false , p , & C , issueMod );
+ f_epi_known = false;
+ relax_epigraphs( issueMod );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2048,6 +2056,8 @@ void HQPBlock::set_hard_A( const SparseMatrix & A , ModParam issueMod )
   throw( std::invalid_argument( "HQPBlock::set_hard_A: wrong size" ) );
 
  set_hard_rows( true , & A , issueMod );
+ f_epi_known = false;
+ relax_epigraphs( issueMod );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2058,6 +2068,8 @@ void HQPBlock::set_hard_C( const SparseMatrix & C , ModParam issueMod )
   throw( std::invalid_argument( "HQPBlock::set_hard_C: wrong size" ) );
 
  set_hard_rows( false , & C , issueMod );
+ f_epi_known = false;
+ relax_epigraphs( issueMod );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2112,6 +2124,8 @@ void HQPBlock::set_hard_Cq( const SparseMatrix & Cq , ModParam issueMod )
  if( ( Cq.rows() != f_hard.Cq.rows() ) || ( Cq.cols() != f_hard.Cq.cols() ) )
   throw( std::invalid_argument( "HQPBlock::set_hard_Cq: wrong size" ) );
  set_linear_terms( kQuadRow , Cq , issueMod );
+ f_epi_known = false;
+ relax_epigraphs( issueMod );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2121,6 +2135,8 @@ void HQPBlock::set_hard_SEl( const SparseMatrix & L , ModParam issueMod )
  if( ( L.rows() != f_hard.SEl.rows() ) || ( L.cols() != f_hard.SEl.cols() ) )
   throw( std::invalid_argument( "HQPBlock::set_hard_SEl: wrong size" ) );
  set_linear_terms( kSumExpRow , L , issueMod );
+ f_epi_known = false;
+ relax_epigraphs( issueMod );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2130,6 +2146,8 @@ void HQPBlock::set_hard_PNl( const SparseMatrix & L , ModParam issueMod )
  if( ( L.rows() != f_hard.PNl.rows() ) || ( L.cols() != f_hard.PNl.cols() ) )
   throw( std::invalid_argument( "HQPBlock::set_hard_PNl: wrong size" ) );
  set_linear_terms( kPNormRow , L , issueMod );
+ f_epi_known = false;
+ relax_epigraphs( issueMod );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2480,6 +2498,8 @@ void HQPBlock::guts_of_destructor( void )
  v_pow.clear();
  v_soc.clear();
  v_cone_first.clear();
+ v_epi_level.clear();
+ f_epi_known = false;
  f_cone_bits = 0;
 
  AR = 0;
@@ -2667,6 +2687,7 @@ void HQPBlock::set_level_state( Index p , level_state s , double tol ,
   }
 
  v_lvl_state[ p ] = char( s );
+ relax_epigraphs( issueMod );
 
  }  // end( HQPBlock::set_level_state )
 
@@ -3248,6 +3269,105 @@ void HQPBlock::cone_rows( const std::vector< SparseMatrix > & Lt )
    }
   }
  }  // end( HQPBlock::cone_rows )
+
+/*--------------------------------------------------------------------------*/
+
+void HQPBlock::relax_epigraphs( ModParam issueMod )
+{
+ // no cone, or not yet
+ if( v_cone_first.empty() || ! ( f_cone_bits & 56 ) )
+  return;
+
+ const Index nnl = v_cone_first.size();
+ if( ! f_epi_known ) {
+  // the times each column is in the hard rows, the linear parts included
+  std::vector< Index > cnt( f_n , 0 );
+  const auto count = [ & ]( const SparseMatrix & M ) {
+   for( Eigen::Index h = 0 ; h < M.outerSize() ; ++h )
+    for( SparseMatrix::InnerIterator it( M , h ) ; it ; ++it )
+     ++cnt[ it.col() ];
+   };
+  for( const auto * M : { & f_hard.A , & f_hard.C , & f_hard.Cq ,
+                          & f_hard.SEl , & f_hard.PNl } )
+   count( *M );
+  for( const auto * v : { & f_hard.Q , & f_hard.SE , & f_hard.PN } )
+   for( const auto & M : *v )
+    count( M );
+
+  // the first level with each column in its rows
+  const Index P = get_num_levels();
+  std::vector< Index > lvl( f_n , Inf< Index >() );
+  for( Index p = P ; p-- > 0 ; )
+   for( const auto * M : { & v_A[ p ] , & v_C[ p ] } )
+    for( Eigen::Index h = 0 ; h < M->outerSize() ; ++h )
+     for( SparseMatrix::InnerIterator it( *M , h ) ; it ; ++it )
+      lvl[ it.col() ] = p;
+
+  v_epi_level.assign( nnl , Inf< Index >() );
+  for( int kk = kQuadRow ; kk <= kPNormRow ; ++kk ) {
+   const auto k = hard_row_kind( kk );
+   const auto & L = ( k == kQuadRow ) ? f_hard.Cq :
+                    ( k == kSumExpRow ) ? f_hard.SEl : f_hard.PNl;
+   for( Index i = 0 ; i < num_nl_rows( k ) ; ++i ) {
+    if( ! is_cone( k , i ) )
+     continue;
+    SparseMatrix::InnerIterator it( L , i );
+    if( ( ! it ) || ( it.value() >= 0 ) || ( cnt[ it.col() ] != 1 ) )
+     continue;
+    const Index j = it.col();
+    if( ! ++it )
+     v_epi_level[ nl_row( k , i ) ] = lvl[ j ];
+    }
+   }
+  f_epi_known = true;
+  }
+
+ for( int kk = kQuadRow ; kk <= kPNormRow ; ++kk ) {
+  const auto k = hard_row_kind( kk );
+  for( Index i = 0 ; i < num_nl_rows( k ) ; ++i ) {
+   const Index r = nl_row( k , i );
+   if( ! is_cone( k , i ) )
+    continue;
+   const Index p = v_epi_level[ r ];
+   const bool relax = ( p < get_num_levels() ) &&
+                      ( v_lvl_state[ p ] == kOff );
+   const auto set = [ relax , issueMod ]( Constraint & c ) {
+    if( c.is_relaxed() != relax )
+     c.relax( relax , issueMod );
+    };
+
+   // the cones: one for a quadratic or a 2-norm row, one for each term of
+   // a sum-exp or of a p-norm row, none for a 1-norm row
+   const Index c0 = v_cone_first[ r ];
+   Index nlr = 1;
+   if( k == kQuadRow )
+    set( v_rsoc[ c0 ] );
+   else
+    if( k == kSumExpRow )
+     for( Index t = 0 ; t < Index( f_hard.SE[ i ].rows() ) ; ++t )
+      set( v_exp[ c0 + t ] );
+    else {
+     const double pp = f_hard.PNp[ i ];
+     const Index m = f_hard.PN[ i ].rows();
+     if( pp == 2 ) {
+      if( c0 < Inf< Index >() )
+       set( v_soc[ c0 ] );
+      }
+     else {
+      nlr = ( pp == 1 ) ? 2 + 2 * m : 2;
+      if( pp != 1 )
+       for( Index t = 0 ; ( c0 < Inf< Index >() ) && ( t < m ) ; ++t )
+        set( v_pow[ c0 + t ] );
+      }
+     }
+
+   // the linear rows of the lifted row, if it is
+   if( v_lift_first[ r ] < Inf< Index >() )
+    for( Index h = 0 ; h < nlr ; ++h )
+     set( v_lrow[ v_lift_row[ r ] + h ] );
+   }
+  }
+ }  // end( HQPBlock::relax_epigraphs )
 
 /*--------------------------------------------------------------------------*/
 
