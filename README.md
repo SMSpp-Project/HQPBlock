@@ -27,15 +27,15 @@ that the Block separates at the current `x`, possibly in the lifted
 formulation, with an auxiliary column for each term of a row and the cuts
 of each term separately, from a few initial cuts and several cuts at a
 time, and removing those that stay inactive, the violation of such a row
-being relative to the largest of 1, its right-hand side and the magnitudes
-of its nonlinear and its linear part at `x`; or, for a conic inner Solver
-(MOSEK, Clarabel), as the `ConeConstraint` of the core, with no cut at all:
-a quadratic row in the rotated second-order cone, through a factor of its
-`Q`, each term of a sum of exponentials in the exponential cone and each
-term of a p-norm in the power cone (or the whole row in the second-order
-cone for `p = 2`), a row that only bounds a column of the objectives of
-the levels still to come being relaxed until their turn. The linear hard
-inequality
+being relative to the largest of 1, its right-hand side, the magnitude of
+its nonlinear part at `x` and the sum of the magnitudes of the terms of
+its linear part; or, for a conic inner Solver (MOSEK, Clarabel), as the
+`ConeConstraint` of the core, with no cut at all: a quadratic row in the
+rotated second-order cone, through a factor of its `Q`, each term of a sum
+of exponentials in the exponential cone and each term of a p-norm in the
+power cone (or the whole row in the second-order cone for `p = 2`), a row
+that only bounds a column of the objectives of the levels still to come
+being relaxed until their turn. The linear hard inequality
 rows can also be lazy, i.e., each one enters the model only once the
 current `x` violates it, the most violated first, which pays when they are
 many and few of them are active at the optimum (e.g., the dose of each

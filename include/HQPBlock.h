@@ -1098,11 +1098,13 @@ class HQPBlock : public HQPLevelBlock
   *   \,,\, | l_i |^\top | x | \} \;\;,
   * \f]
   *
-  * positive if the row is violated; + infinity for a positive violation of
-  * an infinite scale. The violation \f$ \varphi_i( x ) + l_i^\top x - u_i
-  * \f$ is the difference of the three quantities in \f$ \sigma_i \f$,
-  * and it is computed in floating point with an error of the order of \f$
-  * \epsilon \sigma_i( x ) \f$, \f$ \epsilon \f$ being the machine
+  * positive if the row is violated; on an infinite scale, + infinity for
+  * a positive violation and - infinity for a negative one (e.g., for
+  * \f$ u_i = +\infty \f$, the row never being violated). The
+  * violation \f$ \varphi_i( x ) + l_i^\top x - u_i \f$ is the difference
+  * of the three quantities in \f$ \sigma_i \f$, and it is computed in
+  * floating point with an error of the order of \f$ \epsilon \sigma_i( x )
+  * \f$, \f$ \epsilon \f$ being the machine
   * precision (\f$ | l_i |^\top | x | \f$ rather than \f$ | l_i^\top x |
   * \f$ is the bound of the error of a dot product); and a row whose
   * right-hand side is 0, as the epigraph \f$ \varphi_i( x ) - t \leq 0
@@ -1115,10 +1117,10 @@ class HQPBlock : public HQPLevelBlock
   * the row is multiplied by a positive factor, as long as \f$ \sigma_i( x
   * ) > 1 \f$, and below 1 it is the absolute violation, as in the core. It
   * is the one measure of the nonlinear hard rows in
-  * generate_dynamic_constraints(), cut_rows_hold() and is_feasible(). If
-  * \p value and \p scale are not nullptr, \f$ g_i( x ) \f$ and \f$
-  * \sigma_i( x ) \f$ are written in them. Throws std::invalid_argument as
-  * hard_row_value(). */
+  * generate_dynamic_constraints(), cut_rows_hold() and is_feasible() with
+  * useabstract == false. If \p value and \p scale are not nullptr, \f$
+  * g_i( x ) \f$ and \f$ \sigma_i( x ) \f$ are written in them. Throws
+  * std::invalid_argument as hard_row_value(). */
 
  [[nodiscard]] double hard_row_violation( hard_row_kind k , Index i ,
                                           const Vec_double & x ,

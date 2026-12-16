@@ -124,7 +124,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nonlinear objective (`u_i = 0`) whatever its scale; the tests do not
   change on a row whose values are all at most `max{ 1 , |u_i| }`, and a
   term of a lifted row is compared with its column relative to the larger
-  of the two
+  of the two, and a row whose right-hand side is `+ infinity` is never
+  violated
 
 - a level of `HQPSolver` that its inner Solver ends with `kOK` while a row
   of the `HQPBlock` imposed by separation is violated (the loop of solves

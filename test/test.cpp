@@ -3803,6 +3803,31 @@ static void test_relative_violation( void )
  std::cout << " a row of scale below 1"
            << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
 
+ // exp( x_0 ) - x_1 <= + infinity: the scale is infinite and the row is
+ // never violated, its relative violation being - infinity
+ e0 = errors;
+ {
+  Data D = epigraph_data( 1 );
+  D.hse = { std::numeric_limits< double >::infinity() };
+  HQPBlock block;
+  load( block , D );
+  generate( block , nullptr );
+  auto s = new FakeSolver();
+  block.register_Solver( s );
+  const Vec x( { 0 , 0 } );
+  const double rv = block.hard_row_violation( k , 0 , x );
+  CHECK( std::isinf( rv ) && ( rv < 0 ) );
+  set_point( block , x );
+  CHECK( block.is_feasible( false , frel ) );
+  CHECK( block.cut_rows_hold( dycc ) );
+  block.generate_dynamic_constraints( dycc );
+  CHECK( block.get_cut_rows().empty() );
+  block.unregister_Solver( s );
+  delete s;
+  }
+ std::cout << " a row of right-hand side + infinity"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
  // the lazy row x_0 <= 3 violated by 3e-4, 1e-4 relative: within tau_L,
  // not separated, and separated with the single tolerance 1e-9 of
  // dynamic-age.txt

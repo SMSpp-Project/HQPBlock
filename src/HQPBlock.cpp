@@ -263,13 +263,19 @@ double viol_scale( std::initializer_list< double > s )
 
 /*--------------------------------------------------------------------------*/
 // the violation viol of a hard row of scale sc relative to it, the one
-// measure of all the tests of the hard rows; + infinity for a positive viol
-// of an infinite scale, as in ConeConstraint::relative_violation()
+// measure of all the tests of the hard rows; on an infinite scale, + or -
+// infinity for a positive or negative viol (the latter, e.g., for a right-
+// hand side + infinity, the row never being violated), as in
+// ConeConstraint::relative_violation()
 
 double relative_violation( double viol , double sc )
 {
- if( std::isinf( sc ) && ( viol > 0 ) )
-  return( std::numeric_limits< double >::infinity() );
+ if( std::isinf( sc ) ) {
+  if( viol > 0 )
+   return( std::numeric_limits< double >::infinity() );
+  if( viol < 0 )
+   return( - std::numeric_limits< double >::infinity() );
+  }
  return( viol / sc );
  }
 
