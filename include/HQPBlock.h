@@ -651,10 +651,7 @@ class HQPBlock : public HQPLevelBlock
   * The cone form of the sum-exp and of the p-norm rows [see
   * generate_abstract_constraints()] has the same auxiliary columns, all of
   * these rows being lifted, those with no term too, but those of a p-norm
-  * row with \f$ p_i = 2 \f$, which has \f$ t_i \f$ only, and but the
-  * \f$ s_{ik} \f$ of a sum-exp row, which there are \f$ s_{ik} \geq
-  * \exp( a_{ik}^\top x + b_{ik} ) \f$, with coefficient \f$ c_{ik} \f$
-  * in its linear row. It is asked
+  * row with \f$ p_i = 2 \f$, which has \f$ t_i \f$ only. It is asked
   * for by the bits 16 and 32 of the static_constraints Configuration of
   * the BlockConfig, which this method reads, so that one bit gives both
   * the columns and the cones; the bit 16 together with the bit 1 here, or
@@ -725,20 +722,15 @@ class HQPBlock : public HQPLevelBlock
   *   below \f$ - \delta \lambda_{\max} \f$, i.e., if \f$ Q_i \f$ is not
   *   positive semidefinite; no auxiliary column is needed;
   *
-  * - with bit 16, each sum-exp row is the linear row \f$ \sum_k c_{ik}
-  *   s_{ik} + l_i^\top x \leq u_i \f$ of "hard_lift" [see
+  * - with bit 16, each sum-exp row is the linear row \f$ \sum_k s_{ik} +
+  *   l_i^\top x \leq u_i \f$ of "hard_lift" [see
   *   generate_abstract_variables()] and, for each term, the
   *   ExponentialConeConstraint (group "hard_exp")
   *   \f[
-  *     ( s_{ik} \,,\, 1 \,,\, a_{ik}^\top x + b_{ik} )
-  *     \;\;,\qquad s_{ik} \geq \exp( a_{ik}^\top x + b_{ik} )
-  *     \;\;,
+  *     ( s_{ik} \,,\, 1 \,,\, a_{ik}^\top x + b_{ik} + \log c_{ik} )
+  *     \;\;,\qquad s_{ik} \geq c_{ik} \exp( a_{ik}^\top x + b_{ik} )
+  *     \;\;;
   *   \f]
-  *   whose entries do not scale with \f$ c_{ik} \f$, as they would with
-  *   \f$ \log c_{ik} \f$ in the cone and \f$ s_{ik} \geq c_{ik}
-  *   \exp( a_{ik}^\top x + b_{ik} ) \f$: the tolerance of the cone,
-  *   absolute on its entries, would then let the sum of many small terms
-  *   be off well beyond it;
   *
   * - with bit 32, each p-norm row is the linear rows \f$ s_i t_i +
   *   l_i^\top x \leq u_i \f$ and, if \f$ p_i \neq 2 \f$, \f$ \sum_k
@@ -1629,7 +1621,7 @@ class HQPBlock : public HQPLevelBlock
   * generate_dynamic_constraints()]: its right-hand side is shifted
   * instead, by Modification according to \p issueMod, as for
   * set_hard_PNb(). In the cone form [see generate_abstract_constraints()],
-  * the last entry \f$ b_{ik} \f$ of the constant \f$ g \f$
+  * the last entry \f$ b_{ik} + \log c_{ik} \f$ of the constant \f$ g \f$
   * of the cone of each term that changes is written again by
   * ConeConstraint::set_constant_term() (a change of its sides). */
 
