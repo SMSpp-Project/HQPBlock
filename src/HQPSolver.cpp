@@ -109,7 +109,7 @@ void HQPSolver::set_par( idx_type par , int value )
    f_relax = value ? 1 : 0;
    break;
   case( intLevelScale ):
-   f_scale = value ? 1 : 0;
+   f_scale = ( value == 2 ) ? 2 : ( value ? 1 : 0 );
    break;
   case( intOneInner ):
    f_one = value ? 1 : 0;
@@ -307,8 +307,19 @@ int HQPSolver::compute( bool changedvars )
   const bool known = ( p < v_prev.size() );
   double scale = 1;
   if( f_scale ) {
-   scale = known ? scale_of( v_prev[ p ] ) : 1.0;
    lock_block();
+   if( known )
+    scale = scale_of( v_prev[ p ] );
+   else
+    if( f_scale == 2 ) {
+     // the value of the slacks of the levels up to p at the current x,
+     // that of the previous level, at which level p starts
+     double v0 = 0;
+     Vec_double v , w;
+     for( Index q = 0 ; q <= p ; ++q )
+      v0 += hb->level_slacks( q , v , w );
+     scale = scale_of( v0 );
+     }
    hb->set_objective_scale( scale );
    unlock_block();
    }
@@ -316,28 +327,43 @@ int HQPSolver::compute( bool changedvars )
   int st = inner->compute();
   f_iter += inner->get_elapsed_iterations();
 
-  // the first time, a level of small value is solved again at its scale,
-  // starting from the solution just found
-  if( f_scale && ( ! known ) && ( st >= kOK ) && ( st < kError ) &&
-      inner->has_var_solution() ) {
+  // the first time, a level whose value is below a tenth of that at which
+  // it has been scaled is solved again at its scale, starting from the
+  // solution just found, which is kept if the inner Solver fails there
+  const auto solved = [ & ]( int s ) {
+   return( ( s >= kOK ) && ( s < kError ) && inner->has_var_solution() );
+   };
+  bool kept = false;
+  if( f_scale && ( ! known ) && solved( st ) ) {
    lock_block();
    inner->get_var_solution();
-   const double v = objective_value( hb );
+   const double v = objective_value( hb ) / scale;
+   Vec_double x0;
+   hb->get_x_values( x0 );
    unlock_block();
-   const bool again = ( scale_of( v ) > 10 );
-   if( again ) {
+   if( scale_of( v ) > 10 * scale ) {
     scale = scale_of( v );
     lock_block();
     hb->set_objective_scale( scale );
     unlock_block();
-    }
-   if( again ) {
+    const int st0 = st;
     st = inner->compute();
     f_iter += inner->get_elapsed_iterations();
+    if( ! solved( st ) ) {
+     if( f_log && verb )
+      *f_log << "HQPSolver: level " << p << " solved again at its scale "
+             << "with status " << st << ", the first solution kept"
+             << std::endl;
+     st = st0;
+     kept = true;
+     lock_block();
+     hb->set_x_values( x0 );
+     unlock_block();
+     }
     }
    }
   v_stat.push_back( st );
-  if( ( st < kOK ) || ( st >= kError ) || ( ! inner->has_var_solution() ) )
+  if( ( ! kept ) && ( ! solved( st ) ) )
   {
    f_status = ( ( st >= kOK ) && ( st < kError ) ) ? kError : st;
    if( f_log && verb )
@@ -349,7 +375,8 @@ int HQPSolver::compute( bool changedvars )
    f_status = st;
 
   lock_block();
-  inner->get_var_solution();
+  if( ! kept )
+   inner->get_var_solution();
 
   // a loop of cuts stopped before the cuts converged is no solution
   auto hq = dynamic_cast< HQPBlock * >( hb );

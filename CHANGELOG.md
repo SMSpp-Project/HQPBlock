@@ -95,6 +95,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the nonlinear ones by cuts, the lazy linear ones) hold at the current
   `x` within the tolerance of the separation, a violated row whose cuts at
   that `x` are all in the model holding
+- `intLevelScale 2` of `HQPSolver`: the first time a level is solved, its
+  `Objective` is scaled by the inverse of the value of the slacks of the
+  levels up to it at the solution of the previous level, and the level is
+  solved again only if its value is below a tenth of that, so that a level
+  of large value is not solved unscaled (MOSEK stalled at level 4 of
+  Head-and-Neck_05 of TROTS with the quadratic hard rows as cones, the
+  cone of its quadratic `Objective` at a value of 1.3e5); with either value
+  of `intLevelScale`, if the inner Solver fails when a level is solved
+  again at its scale, the solution of the first solve is kept (MOSEK
+  stalled solving level 0 of the same case again at value 1)
 
 ### Changed
 

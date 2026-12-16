@@ -71,12 +71,12 @@ fixed to 0; this keeps the Hessian positive definite if `eps > 0`, while the
 rows left in the model with free slacks make it singular, which the inner
 Solvers handle rather less accurately. With `intLevelScale` the `Objective`
 of each level is multiplied by the inverse of its value (that of the same
-level in the previous step, or of a first solve), which changes no
-minimizer and lets an inner Solver whose tolerances are absolute in
-practice (e.g., a decomposition, on levels of values of 1e-6) see a level
-of value about 1. All that `HQPSolver` uses of the Block is in the
-interface `HQPLevelBlock`, which `HQPBlock` implements and so does
-`HQPDistBlock`.
+level in the previous step, or of a first solve, or with 2 of the slacks
+at the solution of the previous level), which changes no minimizer and
+lets an inner Solver whose tolerances are absolute in practice (e.g., a
+decomposition, on levels of values of 1e-6) see a level of value about 1.
+All that `HQPSolver` uses of the Block is in the interface
+`HQPLevelBlock`, which `HQPBlock` implements and so does `HQPDistBlock`.
 
 `HQPDAQPSolver`, built if [DAQP](https://github.com/darnstrom/daqp) is
 found with the weights of its soft constraints (`daqp_set_soft_weights()`),

@@ -227,13 +227,23 @@ class HQPSolver : public Solver
   *   regularization) at its solution, not a bound of the inner Solver, in
   *   the previous compute() or, the first time, the one found solving it
   *   unscaled, after which the level is solved again if \f$ f_p < 0.1
-  *   \f$; a level whose Objective is below 1e-10 is not
-  *   scaled. Nothing changes but the scale of the value that the
-  *   inner Solver sees, which is about 1, whence its tolerances, often
-  *   absolute ones in practice (a value relative to max( 1 , | f | ), a
-  *   feasibility tolerance), are relative to the level: e.g., a
-  *   decomposition whose levels have values of 1e-6 otherwise stops at a
-  *   gap of the order of the value itself;
+  *   \f$; if 2, the first time the level is rather scaled by \f$ 1 /
+  *   \bar{f}_p \f$, \f$ \bar{f}_p \f$ being the value of the slacks
+  *   of the levels up to p at the solution of the previous level, where
+  *   level p starts [see HQPLevelBlock::level_slacks()], and solved again
+  *   if \f$ f_p < \bar{f}_p / 10 \f$, so that a level of large value is
+  *   not solved unscaled either (e.g., a conic inner Solver, which writes
+  *   the quadratic Objective as a rotated cone \f$ ( \tau , 1/2 , \dots
+  *   ) \f$, may stall on a value \f$ \tau \f$ of \f$ 10^5 \f$ that
+  *   it solves at \f$ \tau \f$ about 1); if the inner Solver fails
+  *   when a level is solved again, the solution of its first solve is
+  *   kept; a level whose Objective is below 1e-10 is not scaled.
+  *   Nothing changes but the scale of the value that the inner Solver
+  *   sees, which is about 1, whence its tolerances, often absolute ones
+  *   in practice (a value relative to max( 1 , | f | ), a feasibility
+  *   tolerance), are relative to the level: e.g., a decomposition whose
+  *   levels have values of 1e-6 otherwise stops at a gap of the order
+  *   of the value itself;
   *
   * - intOneInner [0]: if 1, the inner Solver of level 0 solves all the
   *   levels, each one starting from the solution of the previous level,
