@@ -27,8 +27,9 @@ that the Block separates at the current `x`, possibly in the lifted
 formulation, with an auxiliary column for each term of a row and the cuts
 of each term separately, from a few initial cuts and several cuts at a
 time, and removing those that stay inactive; the violation of such a row
-is relative to the largest of 1, its right-hand side and the magnitudes of
-its nonlinear and its linear part at `x`. The linear hard inequality
+is relative to the largest of 1, its right-hand side, the magnitude of
+its nonlinear part at `x` and the sum of the magnitudes of the terms of
+its linear part. The linear hard inequality
 rows can also be lazy, i.e., each one enters the model only once the
 current `x` violates it, the most violated first, which pays when they are
 many and few of them are active at the optimum (e.g., the dose of each
