@@ -82,6 +82,13 @@
  *   kind both cuts and cones, static-cones-cuts.txt, bits that differ, a Q
  *   that is not positive semidefinite), which generate nothing;
  *
+ * - the violation of the nonlinear hard rows relative to their scale
+ *   (dynamic-tol.txt, feasible-abs.txt, feasible-rel.txt): an epigraph
+ *   row of scale 1000 violated by 1e-7 of it, infeasible to an absolute
+ *   1e-6 and not cut, cut at 1e-5 of it, one of scale below 1 cut as by
+ *   the absolute violation, and a lazy row within its own tolerance not
+ *   separated, separated with the single one of dynamic-age.txt;
+ *
  * - the weights of the variables in the regularization: their coefficients
  *   in the Objective, also after set_center() and set_regularization(),
  *   their netCDF variable and the errors of load();
@@ -3707,6 +3714,132 @@ static void test_lazy_rows( void )
  }
 
 /*--------------------------------------------------------------------------*/
+// small_data() with the single sum-exp hard row c exp( x_0 ) - x_1 <= 0,
+// the epigraph of c exp( x_0 ), whose right-hand side is 0 at any scale c
+
+static Data epigraph_data( double c )
+{
+ Data D = small_data();
+ Mat S( 1 , 2 );
+ S << 1 , 0;
+ D.hSE = { S };
+ D.hSEb = { { 0 } };
+ D.hSEc = { { c } };
+ D.hSEl = Mat( 1 , 2 );
+ D.hSEl << 0 , -1;
+ D.hse = { 0 };
+ return( D );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the violation of the nonlinear hard rows relative to their scale, with
+// tau = 1e-6 for the cuts and tau_L = 1e-3 for the lazy rows
+// (dynamic-tol.txt)
+
+static void test_relative_violation( void )
+{
+ std::cout << "the violation of the hard rows relative to their scale"
+           << std::endl;
+ int e0 = errors;
+ auto dycc = Configuration::deserialize( "dynamic-tol.txt" );
+ auto fabs = Configuration::deserialize( "feasible-abs.txt" );
+ auto frel = Configuration::deserialize( "feasible-rel.txt" );
+ const auto k = HQPBlock::kSumExpRow;
+
+ // 1000 exp( x_0 ) - x_1 <= 0 at ( 0 , 1000 - 1e-4 ): violated by 1e-4,
+ // 1e-7 of its scale 1000, which an absolute 1e-6 would cut and the
+ // relative one does not; at ( 0 , 1000 - 1e-2 ), 1e-5 of the scale, it
+ // is cut
+ {
+  HQPBlock block;
+  load( block , epigraph_data( 1000 ) );
+  generate( block , nullptr );
+  auto s = new FakeSolver();
+  block.register_Solver( s );
+  const Vec x( { 0 , 1000 - 1e-4 } );
+  double v , sc;
+  const double rv = block.hard_row_violation( k , 0 , x , & v , & sc );
+  CHECK( ( std::abs( v - 1e-4 ) <= 1e-9 ) &&
+         ( std::abs( sc - 1000 ) <= 1e-9 ) &&
+         ( std::abs( rv - 1e-7 ) <= 1e-12 ) );
+  set_point( block , x );
+  CHECK( ( ! block.is_feasible( false , fabs ) ) &&
+         block.is_feasible( false , frel ) );
+  CHECK( block.cut_rows_hold( dycc ) );
+  block.generate_dynamic_constraints( dycc );
+  CHECK( block.get_cut_rows().empty() );
+  set_point( block , Vec( { 0 , 1000 - 1e-2 } ) );
+  CHECK( ! block.cut_rows_hold( dycc ) );
+  block.generate_dynamic_constraints( dycc );
+  CHECK( block.get_cut_rows().size() == 1 );
+  block.unregister_Solver( s );
+  delete s;
+  }
+ std::cout << " a row of scale 1000" << ( errors == e0 ? " -> OK" : " -> KO" )
+           << std::endl;
+
+ // 0.5 exp( x_0 ) - x_1 <= 0 at ( 0 , 0.5 - 2e-6 ): below 1 the scale is
+ // 1, and the violation the absolute one, which is cut
+ e0 = errors;
+ {
+  HQPBlock block;
+  load( block , epigraph_data( 0.5 ) );
+  generate( block , nullptr );
+  auto s = new FakeSolver();
+  block.register_Solver( s );
+  const Vec x( { 0 , 0.5 - 2e-6 } );
+  double sc;
+  const double rv = block.hard_row_violation( k , 0 , x , nullptr , & sc );
+  CHECK( ( sc == 1 ) && ( std::abs( rv - 2e-6 ) <= 1e-12 ) );
+  set_point( block , x );
+  CHECK( ( ! block.is_feasible( false , fabs ) ) &&
+         ( ! block.is_feasible( false , frel ) ) );
+  CHECK( ! block.cut_rows_hold( dycc ) );
+  block.generate_dynamic_constraints( dycc );
+  CHECK( block.get_cut_rows().size() == 1 );
+  block.unregister_Solver( s );
+  delete s;
+  }
+ std::cout << " a row of scale below 1"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ // the lazy row x_0 <= 3 violated by 3e-4, 1e-4 relative: within tau_L,
+ // not separated, and separated with the single tolerance 1e-9 of
+ // dynamic-age.txt
+ e0 = errors;
+ {
+  Data D = hard_data();
+  D.hC << 1 , 0 ,
+          0 , 1;
+  D.hd = { 3 , 10 };
+  auto stcc = Configuration::deserialize( "static-lazy.txt" );
+  auto age = Configuration::deserialize( "dynamic-age.txt" );
+  HQPBlock block;
+  load( block , D );
+  generate( block , stcc );
+  auto s = new FakeSolver();
+  block.register_Solver( s );
+  set_point( block , Vec( { 3 + 3e-4 , 0.5 } ) );
+  CHECK( block.cut_rows_hold( dycc ) );
+  block.generate_dynamic_constraints( dycc );
+  CHECK( block.get_lazy_rows().empty() );
+  CHECK( ! block.cut_rows_hold( age ) );
+  block.generate_dynamic_constraints( age );
+  CHECK( block.get_lazy_rows().size() == 1 );
+  block.unregister_Solver( s );
+  delete s;
+  delete age;
+  delete stcc;
+  }
+ std::cout << " the lazy rows at their own tolerance"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ delete frel;
+ delete fabs;
+ delete dycc;
+ }
+
+/*--------------------------------------------------------------------------*/
 // the setters of the linear terms and of the shifts of the nonlinear hard
 // rows, on their FRowConstraint and on their cuts
 
@@ -4965,6 +5098,7 @@ int main( int argc , char ** argv )
  test_lifted_cuts();
  test_cone_rows();
  test_lazy_rows();
+ test_relative_violation();
  test_hard_setters();
  test_reg_weights();
  test_refix();

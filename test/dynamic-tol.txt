@@ -1,0 +1,23 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - dynamic-tol.txt - - - - - - - - - - - - - - -
+#
+# The parameters of the separation of the cuts of the nonlinear hard rows
+# of an HQPBlock [see HQPBlock::generate_dynamic_constraints()], which the
+# unit test passes to it: the cuts and the lazy rows at their own
+# tolerances.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<std::vector<double>>  # exact type
+
+5     # the number of elements in the vector
+1e-6  # the relative tolerance of a violation of a nonlinear row
+0     # the cuts at the current point
+1     # one cut of a row at each call
+0     # the cuts never removed
+1e-3  # the relative tolerance of a violation of a lazy row
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - END dynamic-tol.txt - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

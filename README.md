@@ -26,7 +26,9 @@ exponentials and the p-norms, by the linear cuts of an outer approximation
 that the Block separates at the current `x`, possibly in the lifted
 formulation, with an auxiliary column for each term of a row and the cuts
 of each term separately, from a few initial cuts and several cuts at a
-time, and removing those that stay inactive; or, for a conic inner Solver
+time, and removing those that stay inactive, the violation of such a row
+being relative to the largest of 1, its right-hand side and the magnitudes
+of its nonlinear and its linear part at `x`; or, for a conic inner Solver
 (MOSEK, Clarabel), as the `ConeConstraint` of the core, with no cut at all:
 a quadratic row in the rotated second-order cone, through a factor of its
 `Q`, each term of a sum of exponentials in the exponential cone and each

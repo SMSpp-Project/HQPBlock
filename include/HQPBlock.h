@@ -796,8 +796,9 @@ class HQPBlock : public HQPLevelBlock
  /** Adds to the dynamic group "hard_cuts" a linear cut for each nonlinear
   * hard row \f$ g_i( x ) \leq u_i \f$ imposed by cuts, i.e., not by
   * cones [see generate_abstract_constraints()], that the current values of
-  * the ColVariable \f$ x \f$ violate, i.e., such that \f$ g_i( x ) - u_i >
-  * \tau \max\{ 1 , | u_i | \} \f$. The cut is the linearization
+  * the ColVariable \f$ x \f$ violate, i.e., such that \f$ ( g_i( x ) - u_i
+  * ) / \sigma_i( x ) > \tau \f$, \f$ \sigma_i( x ) \f$ being the scale
+  * of the row [see hard_row_violation()]. The cut is the linearization
   *
   * \f[
   *   \nabla g_i( \bar{x} )^\top x \leq u_i - g_i( \bar{x} ) +
@@ -811,8 +812,8 @@ class HQPBlock : public HQPLevelBlock
   * satisfied, \f$ g_i( x_0 ) < u_i \f$, at a previous call, \f$ x_0 \f$
   * being the last such point: then \f$ \bar{x} = x_0 + \lambda ( x - x_0
   * ) \f$ with \f$ \lambda \in ( 0 , 1 ] \f$ where the segment crosses the
-  * boundary \f$ g_i = u_i \f$ (up to \f$ \tau \max\{ 1 , | u_i | \}
-  * \f$, by a safeguarded regula falsi), whose cut is tangent to the set of
+  * boundary \f$ g_i = u_i \f$ (up to \f$ \tau \sigma_i( x ) \f$, by a
+  * safeguarded regula falsi), whose cut is tangent to the set of
   * the row and still separates \f$ x \f$. In the logarithmic form, a
   * sum-exp row is linearized as
   *
@@ -835,18 +836,20 @@ class HQPBlock : public HQPLevelBlock
   * If the linear hard inequality rows are lazy [see
   * generate_abstract_constraints()], it also adds to the dynamic group
   * "hard_lazy" the rows \f$ c_i^\top x \leq d_i \f$ not in it yet that
-  * the current \f$ x \f$ violates by more than \f$ \tau \max\{ 1 , | d_i
-  * | \} \f$, the \f$ k \f$ most violated ones if they are more than \f$ k
-  * > 0 \f$; a lazy row is never removed, but all are when set_hard_C() or
-  * set_hard_d() change the data, and the next calls add again those that
-  * the new data have violated; those that are bounds [see
-  * generate_abstract_constraints()] are not separated.
+  * the current \f$ x \f$ violates by more than \f$ \tau_L \max\{ 1 ,
+  * | d_i | \} \f$ (\f$ \tau_L \f$ below), the \f$ k \f$ most violated
+  * ones if they are more than \f$ k > 0 \f$; a lazy row is never
+  * removed, but all are when set_hard_C() or set_hard_d() change the data,
+  * and the next calls add again those that the new data have violated;
+  * those that are bounds [see generate_abstract_constraints()] are not
+  * separated.
   *
   * A lifted row [see generate_abstract_variables()] violated at \f$ x \f$
   * as above is cut in the space of its terms: at the current values of
   * \f$ x \f$ and of the auxiliary columns, a term is violated if the
   * value \f$ f \f$ of its right-hand side exceeds its column by more than
-  * \f$ \tau \max\{ 1 , | f | \} \f$, and the most violated term always
+  * \f$ \tau \max\{ 1 , | f | , | s | \} \f$, \f$ s \f$ being the column,
+  * and the most violated term always
   * is. Each violated term gets the cut tangent to its row at the current
   * point, i.e., with \f$ z = a_{ik}^\top x + b_{ik} \f$,
   *
@@ -880,8 +883,10 @@ class HQPBlock : public HQPLevelBlock
   * the bits of the method, 1 for the boundary point and 2 for the
   * logarithmic form of the sum-exp rows (0 if none), and a
   * SimpleConfiguration< std::vector< double > > is \f$ \tau \f$, the bits,
-  * a number \f$ q \geq 0 \f$ and a number \f$ a \geq 0 \f$ (the missing
-  * entries taking these defaults, \f$ q = 1 \f$ and \f$ a = 0 \f$):
+  * a number \f$ q \geq 0 \f$, a number \f$ a \geq 0 \f$ and a tolerance
+  * \f$ \tau_L \geq 0 \f$ (the missing entries taking these defaults, \f$
+  * q = 1 \f$, \f$ a = 0 \f$ and \f$ \tau_L = \tau \f$); the first two
+  * forms have \f$ \tau_L = \tau \f$:
   *
   * - \f$ q \f$ is the largest number of cuts that a violated row gets at
   *   each call (all of them if \f$ q = 0 \f$): the \f$ q \f$ most violated
@@ -897,7 +902,14 @@ class HQPBlock : public HQPLevelBlock
   *   adds some cut, so that a removal never asks for a further solve by
   *   itself, and a removed cut comes back as any other if it is violated
   *   again. Removing the inactive cuts may make the loop of solves cycle,
-  *   which is why it is off by default. */
+  *   which is why it is off by default;
+  *
+  * - \f$ \tau_L \f$ is the tolerance of the lazy linear rows, which may
+  *   be larger than the \f$ \tau \f$ of the cuts: an interior-point inner
+  *   Solver leaves the rows violated by about its accuracy, and a lazy row
+  *   so violated would enter the model a few at a time, while a cut that
+  *   the inner Solver already has is not added again [see
+  *   cut_rows_hold()], so that \f$ \tau \f$ may stay below it. */
 
  void generate_dynamic_constraints( Configuration * dycc = nullptr )
   override;
@@ -936,8 +948,10 @@ class HQPBlock : public HQPLevelBlock
   * it is not one of the following, from the is_feasible Configuration of
   * the BlockConfig: a
   * SimpleConfiguration< double > is the largest violation of a row,
-  * relative to \f$ \max\{ 1 , | r | \} \f$ for a right-hand side \f$ r
-  * \f$, and a SimpleConfiguration< std::pair< double , int > > is that
+  * relative to \f$ \max\{ 1 , | r | \} \f$ for a linear row of
+  * right-hand side \f$ r \f$, as RowConstraint::rel_viol(), and to the
+  * scale \f$ \sigma_i( x ) \f$ of hard_row_violation() for a nonlinear
+  * one, and a SimpleConfiguration< std::pair< double , int > > is that
   * and whether the violation is relative (non-zero) or absolute; if none,
   * Block::DefaultFeasTol, relative. */
 
@@ -948,7 +962,8 @@ class HQPBlock : public HQPLevelBlock
  /// returns true if the current x satisfies the separated rows
  /** Returns true if the current values of the ColVariable \f$ x \f$ satisfy
   * each nonlinear hard row imposed by cuts, \f$ g_i( x ) \leq u_i \f$, up to
-  * the \f$ \tau \max\{ 1 , | u_i | \} \f$ of generate_dynamic_constraints(),
+  * the \f$ \tau \f$ of generate_dynamic_constraints() relative to the
+  * scale \f$ \sigma_i( x ) \f$ of the row [see hard_row_violation()],
   * \f$ \tau \f$ coming from \p dycc as there, i.e., if a call of it would
   * add no cut for these rows; e.g., false after a loop of solves that has
   * stopped at its largest number of passes before the cuts converged. The
@@ -959,7 +974,7 @@ class HQPBlock : public HQPLevelBlock
   * of the inner Solver on cuts it has (e.g., the primal tolerance of an
   * active-set method above \f$ \tau \f$), which no cut can remove. With
   * the linear hard rows lazy, it also returns false if one of them that is
-  * not in the model is violated beyond \f$ \tau \max\{ 1 , | d_h | \}
+  * not in the model is violated beyond \f$ \tau_L \max\{ 1 , | d_h | \}
   * \f$, i.e., if the separation would add it; those in the model are the
   * inner Solver's, and so are the rows in the cone form [see
   * generate_abstract_constraints()], which are not checked. */
@@ -1067,6 +1082,48 @@ class HQPBlock : public HQPLevelBlock
  [[nodiscard]] double hard_row_value( hard_row_kind k , Index i ,
                                       const Vec_double & x ,
                                       Vec_double * g = nullptr ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the violation at x of a nonlinear hard row, relative to its scale
+ /** Returns the violation at \p x of the nonlinear hard row i of kind \p k,
+  * \f$ g_i( x ) = \varphi_i( x ) + l_i^\top x \leq u_i \f$ with \f$
+  * \varphi_i \f$ its nonlinear part (\f$ \tfrac{1}{2} x^\top Q_i x \f$,
+  * \f$ \sum_k c_{ik} \exp( a_{ik}^\top x + b_{ik} ) \f$ or \f$ s_i \|
+  * A_i x + b_i \|_{p_i} \f$) and \f$ l_i \f$ its linear part [see
+  * hard_row_value()], relative to the scale of the row at \p x:
+  *
+  * \f[
+  *   \frac{ g_i( x ) - u_i }{ \sigma_i( x ) } \;\;,\qquad
+  *   \sigma_i( x ) = \max\{ 1 \,,\, | u_i | \,,\, | \varphi_i( x ) |
+  *   \,,\, | l_i |^\top | x | \} \;\;,
+  * \f]
+  *
+  * positive if the row is violated; + infinity for a positive violation of
+  * an infinite scale. The violation \f$ \varphi_i( x ) + l_i^\top x - u_i
+  * \f$ is the difference of the three quantities in \f$ \sigma_i \f$,
+  * and it is computed in floating point with an error of the order of \f$
+  * \epsilon \sigma_i( x ) \f$, \f$ \epsilon \f$ being the machine
+  * precision (\f$ | l_i |^\top | x | \f$ rather than \f$ | l_i^\top x |
+  * \f$ is the bound of the error of a dot product); and a row whose
+  * right-hand side is 0, as the epigraph \f$ \varphi_i( x ) - t \leq 0
+  * \f$ of a nonlinear objective, has no other scale than these. The
+  * measure is that of ConeConstraint::relative_violation(), the violation
+  * divided by \f$ \max\{ 1 , \| y \|_\infty \} \f$, \f$ y \f$ being
+  * here the values that the row compares, and on a linear row (\f$
+  * \varphi_i = 0 \f$) with \f$ | l_i |^\top | x | \leq \max\{ 1 , | u_i |
+  * \} \f$ it is that of RowConstraint::rel_viol(); it does not change if
+  * the row is multiplied by a positive factor, as long as \f$ \sigma_i( x
+  * ) > 1 \f$, and below 1 it is the absolute violation, as in the core. It
+  * is the one measure of the nonlinear hard rows in
+  * generate_dynamic_constraints(), cut_rows_hold() and is_feasible(). If
+  * \p value and \p scale are not nullptr, \f$ g_i( x ) \f$ and \f$
+  * \sigma_i( x ) \f$ are written in them. Throws std::invalid_argument as
+  * hard_row_value(). */
+
+ [[nodiscard]] double hard_row_violation( hard_row_kind k , Index i ,
+                                          const Vec_double & x ,
+                                          double * value = nullptr ,
+                                          double * scale = nullptr ) const;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// returns true if the hierarchy has hard rows
