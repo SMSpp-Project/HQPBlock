@@ -107,6 +107,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of `intLevelScale`, if the inner Solver fails when a level is solved
   again at its scale, the solution of the first solve is kept (MOSEK
   stalled solving level 0 of the same case again at value 1)
+- the line of each level in the log of `HQPSolver` (`intLogVerb` > 0) gives
+  also the iterations of the inner Solver and the seconds spent on the
+  level and, on an `HQPBlock`, the passes of separation (the calls of
+  `generate_dynamic_constraints()`, given by the new
+  `get_num_separations()`) and the lazy hard rows and the cuts in the
+  model at its end
 
 ### Changed
 

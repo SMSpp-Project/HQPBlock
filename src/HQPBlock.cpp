@@ -1407,6 +1407,7 @@ void HQPBlock::generate_abstract_constraints( Configuration * stcc )
 
 void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
 {
+ ++f_num_sep;
  if( ! ( AR & HasCns ) )
   return;
 

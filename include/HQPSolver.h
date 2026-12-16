@@ -131,7 +131,11 @@ namespace SMSpp_di_unipi_it
  * decomposes it (e.g., a LagrangianDualSolver).
  *
  * Besides its own parameters, the HQPSolver listens to intLogVerb: if
- * positive, a line for each level is printed on the log [see set_log()]. */
+ * positive, a line for each level is printed on the log [see set_log()],
+ * with its status, its value, the iterations of the inner Solver and the
+ * seconds (wall clock) spent on it and, if the Block is an HQPBlock, the
+ * passes of separation [see HQPBlock::get_num_separations()] and the lazy
+ * hard rows and the cuts in the model at its end. */
 
 class HQPSolver : public Solver
 {

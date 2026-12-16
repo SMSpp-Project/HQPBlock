@@ -1403,6 +1403,16 @@ class HQPBlock : public HQPLevelBlock
   const { return( v_cuts ); }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the number of calls of generate_dynamic_constraints()
+ /** Returns the number of calls of generate_dynamic_constraints() since the
+  * HQPBlock was constructed, i.e., of the passes of separation of the inner
+  * Solvers. */
+
+ [[nodiscard]] std::size_t get_num_separations( void ) const {
+  return( f_num_sep );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// returns the rows of the dynamic group "link"
  /** Returns the std::list of the FRowConstraint of the dynamic Constraint
   * group "link" of the HQPBlock, which is there (empty) as soon as the
@@ -2132,6 +2142,7 @@ class HQPBlock : public HQPLevelBlock
  /// for each linear hard inequality row, its row in v_lazy if any
  std::vector< const FRowConstraint * > v_lazy_of;
  Index f_lazy_in = 0;       ///< number of non-nullptr in v_lazy_of
+ std::size_t f_num_sep = 0;  ///< calls of generate_dynamic_constraints()
 
  /// for each linear hard inequality row, true if it is a bound
  std::vector< bool > v_is_bound;

@@ -21,6 +21,7 @@
 /*------------------------------ INCLUDES ----------------------------------*/
 /*--------------------------------------------------------------------------*/
 
+#include <chrono>
 #include <iomanip>
 
 #include "HQPSolver.h"
@@ -270,7 +271,12 @@ int HQPSolver::compute( bool changedvars )
 
  f_status = kOK;
  f_iter = 0;
+ auto hq = dynamic_cast< HQPBlock * >( hb );
  for( Index p = 0 ; p < P ; ++p ) {
+  const auto start = std::chrono::steady_clock::now();
+  const auto iter0 = f_iter;
+  const auto sep0 = hq ? hq->get_num_separations() : 0;
+
   // the inner Solver of a level is created the first time the level is
   // solved, and it loads the HQPBlock as it is then; with intOneInner,
   // that of the first level with the same BlockSolverConfig solves all
@@ -379,7 +385,6 @@ int HQPSolver::compute( bool changedvars )
    inner->get_var_solution();
 
   // a loop of cuts stopped before the cuts converged is no solution
-  auto hq = dynamic_cast< HQPBlock * >( hb );
   if( hq && ( st == kOK ) && ( ! hq->cut_rows_hold() ) ) {
    v_stat.back() = st = kStopIter;
    if( f_status == kOK )
@@ -399,10 +404,18 @@ int HQPSolver::compute( bool changedvars )
   v_vl.push_back( std::move( v ) );
   v_wl.push_back( std::move( w ) );
 
-  if( f_log && verb )
+  if( f_log && verb ) {
    *f_log << "HQPSolver: level " << std::setw( 3 ) << p << " status "
           << std::setw( 3 ) << st << " value " << std::setprecision( 12 )
-          << v_val.back() << std::endl;
+          << v_val.back() << " iter " << f_iter - iter0;
+   if( hq )
+    *f_log << " passes " << hq->get_num_separations() - sep0 << " lazy "
+           << hq->get_lazy_rows().size() << " cuts "
+           << hq->get_cut_rows().size();
+   const std::chrono::duration< double > t =
+    std::chrono::steady_clock::now() - start;
+   *f_log << " time " << t.count() << std::endl;
+   }
 
   if( p + 1 < P ) {
    if( f_prox )
