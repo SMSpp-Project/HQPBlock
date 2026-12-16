@@ -65,15 +65,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dynamic_constraints` as a `SimpleConfiguration< std::vector< double > >`
   with the tolerance, the bits, the number of cuts of a row at each call to
   `generate_dynamic_constraints()` (the most violated terms of a lifted row,
-  the cut at the current `x` too for one in the space of `x`) and the
+  the cut at the current `x` too for one in the space of `x`), the
   number of consecutive calls after which an inactive cut is removed (0,
-  the default, none)
+  the default, none) and the tolerance of the lazy linear rows (that of
+  the cuts by default), which an interior-point inner Solver needs larger
+  than that of the cuts
 - `cut_rows_hold()` of `HQPBlock`, whether the rows imposed by separation
   (the nonlinear ones by cuts, the lazy linear ones) hold at the current
   `x` within the tolerance of the separation, a violated row whose cuts at
   that `x` are all in the model holding
 
 ### Changed
+
+- the violation of a nonlinear hard row `g_i( x ) = phi_i( x ) + l_i' x <=
+  u_i` is relative to the scale `max{ 1 , |u_i| , |phi_i( x )| , |l_i|'
+  |x| }` of the values it compares, in the separation, in `cut_rows_hold()`
+  and in `is_feasible()` alike (`hard_row_violation()` of `HQPBlock`),
+  rather than to `max{ 1 , |u_i| }`, which is 1 for the epigraph of a
+  nonlinear objective (`u_i = 0`) whatever its scale; the tests do not
+  change on a row whose values are all at most `max{ 1 , |u_i| }`, and a
+  term of a lifted row is compared with its column relative to the larger
+  of the two
 
 - a level of `HQPSolver` that its inner Solver ends with `kOK` while a row
   of the `HQPBlock` imposed by separation is violated (the loop of solves

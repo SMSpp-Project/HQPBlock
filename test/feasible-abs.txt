@@ -1,0 +1,17 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - feasible-abs.txt  - - - - - - - - - - - - - - -
+#
+# The tolerance of HQPBlock::is_feasible() that the unit test passes to
+# it: the largest absolute violation of a hard row.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<std::pair<double,int>>  # exact type
+
+1e-6  # the largest violation of a hard row
+0     # absolute
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - END feasible-abs.txt  - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

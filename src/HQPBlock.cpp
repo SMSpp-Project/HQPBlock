@@ -27,6 +27,8 @@
 
 #include <cmath>
 
+#include <initializer_list>
+
 #include <limits>
 
 #include <numeric>
@@ -235,6 +237,41 @@ double row_dot( const SpMat & M , Eigen::Index i , const Vec_double & x )
  }
 
 /*--------------------------------------------------------------------------*/
+// | M_i | | x |, the scale of the product of the row i of M with x
+
+double abs_row_dot( const SpMat & M , Eigen::Index i , const Vec_double & x )
+{
+ double v = 0;
+ for( SpMat::InnerIterator it( M , i ) ; it ; ++it )
+  v += std::abs( it.value() * x[ it.col() ] );
+ return( v );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the scale max{ 1 , | s_1 | , ... } of a hard row whose violation is
+// computed from the values s_h [see HQPBlock::hard_row_violation()]
+
+double viol_scale( std::initializer_list< double > s )
+{
+ double sc = 1;
+ for( auto v : s )
+  sc = std::max( sc , std::abs( v ) );
+ return( sc );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the violation viol of a hard row of scale sc relative to it, the one
+// measure of all the tests of the hard rows; + infinity for a positive viol
+// of an infinite scale, as in ConeConstraint::relative_violation()
+
+double relative_violation( double viol , double sc )
+{
+ if( std::isinf( sc ) && ( viol > 0 ) )
+  return( std::numeric_limits< double >::infinity() );
+ return( viol / sc );
+ }
+
+/*--------------------------------------------------------------------------*/
 // g += a times the row i of M
 
 void add_row( const SpMat & M , Eigen::Index i , double a , Vec_double & g )
@@ -421,16 +458,20 @@ bool extract_pair( Configuration * c , double & tol , int & bits )
 /*--------------------------------------------------------------------------*/
 // the parameters of the cuts in the Configuration c, as extract_pair() or a
 // SimpleConfiguration< std::vector< double > >, which also gives the most
-// cuts q of a row at a call and the age a of removal [see
-// HQPBlock::generate_dynamic_constraints()]; false if c is none of them,
-// std::invalid_argument naming the method who if they are not
-// non-negative integers
+// cuts q of a row at a call, the age a of removal and the tolerance ltol of
+// the lazy rows [see HQPBlock::generate_dynamic_constraints()]; false if c
+// is none of them, std::invalid_argument naming the method who if q and a
+// are not non-negative integers or ltol is negative; ltol is tol if c does
+// not give it
 
 bool extract_cuts( Configuration * c , double & tol , int & bits ,
-                   std::size_t & q , std::size_t & age , const char * who )
+                   std::size_t & q , std::size_t & age , double & ltol ,
+                   const char * who )
 {
- if( extract_pair( c , tol , bits ) )
+ if( extract_pair( c , tol , bits ) ) {
+  ltol = tol;
   return( true );
+  }
  auto vc = dynamic_cast< SimpleConfiguration< std::vector< double > > * >( c );
  if( ! vc )
   return( false );
@@ -452,6 +493,12 @@ bool extract_cuts( Configuration * c , double & tol , int & bits ,
   q = std::size_t( v[ 2 ] );
  if( v.size() > 3 )
   age = std::size_t( v[ 3 ] );
+ ltol = tol;
+ if( v.size() > 4 ) {
+  if( ! ( v[ 4 ] >= 0 ) )
+   throw( bad( "the tolerance of the lazy rows is negative" ) );
+  ltol = v[ 4 ];
+  }
  return( true );
  }
 
@@ -1214,20 +1261,20 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
  if( ! ( AR & HasCns ) )
   return;
 
- double tol = 1e-9;
+ double tol = 1e-9 , ltol = 1e-9;
  int bits = 0;
  std::size_t maxc = 1 , age = 0;
- if( ( ! extract_cuts( dycc , tol , bits , maxc , age ,
+ if( ( ! extract_cuts( dycc , tol , bits , maxc , age , ltol ,
                        "generate_dynamic_constraints" ) ) && f_BlockConfig )
   extract_cuts( f_BlockConfig->f_dynamic_constraints_Configuration , tol ,
-                bits , maxc , age , "generate_dynamic_constraints" );
+                bits , maxc , age , ltol , "generate_dynamic_constraints" );
 
  sync_cuts();
  Vec_double x;
  get_x_values( x );
 
  if( f_lazy_hard )
-  separate_lazy( x , tol );
+  separate_lazy( x , ltol );
 
  v_sep_x = x;
  v_sep_known.assign( v_row_cuts.size() , false );
@@ -1248,7 +1295,7 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
     double act = 0;
     for( const auto & vc : lf->get_v_var() )
      act += vc.second * vc.first->get_value();
-    if( r - act > tol * std::max( 1.0 , std::abs( r ) ) )
+    if( relative_violation( r - act , viol_scale( { r } ) ) > tol )
      ++c.age;
     else
      c.age = 0;
@@ -1279,15 +1326,16 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
   for( Index i = 0 ; i < num_nl_rows( k ) ; ++i ) {
    const Index r = nl_row( k , i );
    const double u = nl_rhs( k , i );
-   const double val = hard_row_value( k , i , x );
+   double val , sc;
+   const double rv = hard_row_violation( k , i , x , & val , & sc );
    if( val < u ) {
     if( ! here )
      here = std::make_shared< const Vec_double >( x );
     v_inner_pt[ r ] = here;
     }
-   const double ftol = tol * std::max( 1.0 , std::abs( u ) );
-   if( ! ( val - u > ftol ) )
+   if( ! ( rv > tol ) )
     continue;
+   const double ftol = tol * sc;  // that of the boundary point
 
    // violated, and no new cut for it: all of them are in the model
    const auto n0 = newrefs.size();
@@ -1315,9 +1363,11 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
     // the first always, the others if violated beyond the tolerance
     Index ns = std::min( Index( 1 ) , Index( viol.size() ) );
     for( Index s = 1 ; s < viol.size() ; ++s ) {
-     const double f = viol[ s ].first + av[ first + viol[ s ].second ];
+     const double a = av[ first + viol[ s ].second ];
+     const double f = viol[ s ].first + a;
      if( ( ! std::isfinite( f ) ) ||
-         ( viol[ s ].first > tol * std::max( 1.0 , std::abs( f ) ) ) )
+         ( relative_violation( viol[ s ].first ,
+                               viol_scale( { f , a } ) ) > tol ) )
       viol[ ns++ ] = viol[ s ];
      }
     if( maxc && ( ns > maxc ) )
@@ -1474,6 +1524,27 @@ double HQPBlock::hard_row_value( hard_row_kind k , Index i ,
 
 /*--------------------------------------------------------------------------*/
 
+double HQPBlock::hard_row_violation( hard_row_kind k , Index i ,
+                                     const Vec_double & x , double * value ,
+                                     double * scale ) const
+{
+ const double g = hard_row_value( k , i , x );
+ const auto & L = ( k == kQuadRow ) ? f_hard.Cq :
+                  ( k == kSumExpRow ) ? f_hard.SEl : f_hard.PNl;
+ const double u = nl_rhs( k , i );
+ const double phi = g - row_dot( L , i , x );
+ const double lx = abs_row_dot( L , i , x );
+ if( value )
+  *value = g;
+ const double sc = viol_scale( { u , phi , lx } );
+ if( scale )
+  *scale = sc;
+ return( relative_violation( g - u , sc ) );
+
+ }  // end( HQPBlock::hard_row_violation )
+
+/*--------------------------------------------------------------------------*/
+
 bool HQPBlock::is_feasible( bool useabstract , Configuration * fsbc )
 {
  double tol = DefaultFeasTol;
@@ -1481,9 +1552,11 @@ bool HQPBlock::is_feasible( bool useabstract , Configuration * fsbc )
  if( ( ! extract_pair( fsbc , tol , rel ) ) && f_BlockConfig )
   extract_pair( f_BlockConfig->f_is_feasible_Configuration , tol , rel );
 
- // the violation of a row of right-hand side r is within the tolerance
+ // the violation of a linear row of right-hand side r is within the
+ // tolerance
  const auto within = [ tol , rel ]( double viol , double r ) {
-  return( viol <= tol * ( rel ? std::max( 1.0 , std::abs( r ) ) : 1.0 ) );
+  return( ( rel ? relative_violation( viol , viol_scale( { r } ) ) : viol )
+          <= tol );
   };
 
  if( useabstract && ( AR & HasCns ) ) {
@@ -1532,10 +1605,12 @@ bool HQPBlock::is_feasible( bool useabstract , Configuration * fsbc )
    return( false );
  for( int h = kQuadRow ; h <= kPNormRow ; ++h ) {
   const auto k = hard_row_kind( h );
-  for( Index i = 0 ; i < num_nl_rows( k ) ; ++i )
-   if( ! within( hard_row_value( k , i , x ) - nl_rhs( k , i ) ,
-                 nl_rhs( k , i ) ) )
+  for( Index i = 0 ; i < num_nl_rows( k ) ; ++i ) {
+   double val;
+   const double rv = hard_row_violation( k , i , x , & val );
+   if( ! ( ( rel ? rv : val - nl_rhs( k , i ) ) <= tol ) )
     return( false );
+   }
   }
 
  return( Block::is_feasible( useabstract , fsbc ) );
@@ -1549,13 +1624,13 @@ bool HQPBlock::cut_rows_hold( Configuration * dycc ) const
  if( ! ( AR & HasCns ) )
   return( true );
 
- double tol = 1e-9;
+ double tol = 1e-9 , ltol = 1e-9;
  int bits = 0;
  std::size_t maxc = 1 , age = 0;
- if( ( ! extract_cuts( dycc , tol , bits , maxc , age , "cut_rows_hold" ) )
-     && f_BlockConfig )
+ if( ( ! extract_cuts( dycc , tol , bits , maxc , age , ltol ,
+                       "cut_rows_hold" ) ) && f_BlockConfig )
   extract_cuts( f_BlockConfig->f_dynamic_constraints_Configuration , tol ,
-                bits , maxc , age , "cut_rows_hold" );
+                bits , maxc , age , ltol , "cut_rows_hold" );
 
  Vec_double x;
  get_x_values( x );
@@ -1571,8 +1646,8 @@ bool HQPBlock::cut_rows_hold( Configuration * dycc ) const
          there.count( v_lazy_of[ h ] ) ) )
     continue;
    const double u = f_hard.d[ h ];
-   if( row_dot( f_hard.C , h , x ) - u >
-       tol * std::max( 1.0 , std::abs( u ) ) )
+   if( relative_violation( row_dot( f_hard.C , h , x ) - u ,
+                           viol_scale( { u } ) ) > ltol )
     return( false );
    }
   }
@@ -1580,9 +1655,7 @@ bool HQPBlock::cut_rows_hold( Configuration * dycc ) const
  for( int h = f_quad_cuts ? kQuadRow : kSumExpRow ; h <= kPNormRow ; ++h ) {
   const auto k = hard_row_kind( h );
   for( Index i = 0 ; i < num_nl_rows( k ) ; ++i ) {
-   const double u = nl_rhs( k , i );
-   if( hard_row_value( k , i , x ) - u <=
-       tol * std::max( 1.0 , std::abs( u ) ) )
+   if( hard_row_violation( k , i , x ) <= tol )
     continue;
    // violated: it holds only if its cuts at this x are all in the model
    const Index r = nl_row( k , i );
@@ -3160,7 +3233,7 @@ void HQPBlock::separate_lazy( const Vec_double & x , double tol )
    continue;
   const double u = f_hard.d[ h ];
   const double v = row_dot( f_hard.C , h , x ) - u;
-  if( v > tol * std::max( 1.0 , std::abs( u ) ) )
+  if( relative_violation( v , viol_scale( { u } ) ) > tol )
    viol.emplace_back( v , h );
   }
  if( viol.empty() )
