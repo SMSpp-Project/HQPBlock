@@ -2165,13 +2165,12 @@ void HQPBlock::set_hard_SEb( const std::vector< Vec_double > & b ,
   f_hard.SEb[ i ] = std::move( nb[ i ] );
   if( ! ( AR & HasCns ) )
    continue;
-  // in the cone form, the last entry b_ik + log c_ik of g of each term
+  // in the cone form, the last entry b_ik of g of each term
   if( is_cone( kSumExpRow , i ) ) {
    const Index c0 = v_cone_first[ nl_row( kSumExpRow , i ) ];
    for( Index k = 0 ; k < db.size() ; ++k )
     if( db[ k ] != 0 ) {
-     const double g2 = f_hard.SEb[ i ][ k ] + std::log( f_hard.SEc[ i ][ k ] );
-     v_exp[ c0 + k ].set_constant_term( { g2 } ,
+     v_exp[ c0 + k ].set_constant_term( { f_hard.SEb[ i ][ k ] } ,
                                         ConeConstraint::Range( 2 , 3 ) ,
                                         issueMod );
      }
@@ -3081,13 +3080,16 @@ void HQPBlock::lift_rows( void )
     continue;
    const Index nt = get_lift_terms( k , i );
 
-   // sum_k s_k + l' x <= u, or s t + l' x <= u
+   // sum_k s_k + l' x <= u, sum_k c_k s_k + l' x <= u for a sum-exp row
+   // in the cone form [see cone_rows()], or s t + l' x <= u
    LinearFunction::v_coeff_pair cf;
+   const bool sec = ( k == kSumExpRow ) && is_cone( k , i );
    if( k == kPNormRow )
     cf.emplace_back( & v_aux[ first + nt ] , f_hard.PNs[ i ] );
    else
     for( Index t = 0 ; t < nt ; ++t )
-     cf.emplace_back( & v_aux[ first + t ] , 1.0 );
+     cf.emplace_back( & v_aux[ first + t ] ,
+                      sec ? f_hard.SEc[ i ][ t ] : 1.0 );
    for( SparseMatrix::InnerIterator it( L , i ) ; it ; ++it )
     cf.emplace_back( & v_x[ it.col() ] , it.value() );
    v_lift_row[ r ] = h;
@@ -3204,8 +3206,12 @@ void HQPBlock::cone_rows( const std::vector< SparseMatrix > & Lt )
   v_cone_first[ nl_row( kQuadRow , i ) ] = i;
   }
 
- // term k of sum-exp row i: ( s_ik , 1 , a_ik' x + b_ik + log c_ik ) in
- // the exponential cone
+ // term k of sum-exp row i: ( s_ik , 1 , a_ik' x + b_ik ) in the
+ // exponential cone, c_ik being the coefficient of s_ik in the linear row,
+ // so that the entries of the cone do not scale with c_ik: with c_ik
+ // inside, as log c_ik, s_ik would be of the order of c_ik, and the
+ // tolerance of the cone, absolute on its entries, would let their sum
+ // (e.g., of 5208 terms of c_ik = 1 / 5208) be off well beyond it
  Index c = 0;
  for( Index i = 0 ; ( f_cone_bits & 16 ) && ( i < ns ) ; ++i ) {
   const auto & A = f_hard.SE[ i ];
@@ -3219,9 +3225,7 @@ void HQPBlock::cone_rows( const std::vector< SparseMatrix > & Lt )
    terms_of( A , k , 2 , 1 , terms );
    unmark( vars , 1 );
    v_exp[ c ].set_affine_map( std::move( vars ) , std::move( terms ) , 3 ,
-                              { 0 , 1 , f_hard.SEb[ i ][ k ] +
-                                std::log( f_hard.SEc[ i ][ k ] ) } ,
-                              eNoMod );
+                              { 0 , 1 , f_hard.SEb[ i ][ k ] } , eNoMod );
    }
   }
 

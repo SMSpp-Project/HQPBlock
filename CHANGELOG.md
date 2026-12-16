@@ -16,7 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   second-order cone (static group `"hard_rsoc"`), through a factor `L_i' L_i
   = Q_i` of their `Q` (its square root if diagonal, its eigenvectors
   otherwise, a row whose `Q` is not positive semidefinite being refused),
-  the terms of the sum-exp rows in the exponential cone (`"hard_exp"`), and
+  the terms of the sum-exp rows in the exponential cone (`"hard_exp"`, the
+  cone of `s_ik >= exp( a_ik' x + b_ik )` with `c_ik` in the linear row,
+  out of the cone, so that a sum of many small terms is not off beyond
+  the tolerance of the cones), and
   those of the p-norm rows in the power cone of `alpha = 1 / p`
   (`"hard_pow"`) or, for `p = 2`, the whole row in the second-order cone
   (`"hard_soc"`), these two on the auxiliary columns of the lifted

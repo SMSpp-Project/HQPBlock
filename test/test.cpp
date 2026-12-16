@@ -4122,9 +4122,11 @@ static Vec exact_aux( const HQPBlock & block , const Vec & x )
  for( Index i = 0 ; i < h.se.size() ; ++i )
   if( block.is_lifted( HQPBlock::kSumExpRow , i ) ) {
    const Index f = block.get_lift_first( HQPBlock::kSumExpRow , i );
+   // c_ik exp( z ), but exp( z ) in the cone form
+   const bool cn = block.is_cone( HQPBlock::kSumExpRow , i );
    for( Index k = 0 ; k < Index( h.SE[ i ].rows() ) ; ++k )
-    a[ f + k ] = h.SEc[ i ][ k ] * std::exp( zk( h.SE[ i ] , h.SEb[ i ] , k ,
-                                                 x ) );
+    a[ f + k ] = ( cn ? 1.0 : h.SEc[ i ][ k ] ) *
+                 std::exp( zk( h.SE[ i ] , h.SEb[ i ] , k , x ) );
    }
  for( Index i = 0 ; i < h.pn.size() ; ++i )
   if( block.is_lifted( HQPBlock::kPNormRow , i ) ) {
@@ -4815,8 +4817,7 @@ static void test_cone_rows( void )
   cb.set_hard_SEb( { { 0.1 , 0.2 } , { 0 } } );
   c = cone_count( s );
   CHECK( ( c.cnst == 1 ) && ( c.nrows == 1 ) && ( c.other == 0 ) );
-  CHECK( std::abs( cb.get_exp_cones()[ 1 ].get_constant_term()[ 2 ] -
-                   ( 0.2 + std::log( 2.0 ) ) ) < 1e-15 );
+  CHECK( cb.get_exp_cones()[ 1 ].get_constant_term()[ 2 ] == 0.2 );
   cb.set_hard_PNb( { { 0 , 2 , -1 } , { 1 } , { 1 , -1 } } );
   c = cone_count( s );
   CHECK( ( c.cnst == 2 ) && ( c.nrows == 3 ) && ( c.rhs == 2 ) &&
