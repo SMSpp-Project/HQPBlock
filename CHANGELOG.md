@@ -82,6 +82,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the nonlinear ones by cuts, the lazy linear ones) hold at the current
   `x` within the tolerance of the separation, a violated row whose cuts at
   that `x` are all in the model holding
+- `intMergeZero` and `dblMergeTol` of `HQPSolver`, and `skip_level()` of
+  `HQPLevelBlock` and `HQPBlock`: a level whose slacks were all within
+  `dblMergeTol` at the previous `compute()` is not solved but merged into
+  the next one, its slacks fixed at 0 and its rows enforced (1, the
+  leading run of such levels; 2, all of them but the last level), and if
+  the level solved after merged ones does not end with `kOK` the cascade
+  is solved anew without merging; the log of `HQPSolver` gives the
+  iterations of each level
 
 ### Changed
 

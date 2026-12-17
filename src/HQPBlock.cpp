@@ -1755,6 +1755,28 @@ void HQPBlock::next_level( double tol , ModParam issueMod , double rel )
 
 /*--------------------------------------------------------------------------*/
 
+bool HQPBlock::skip_level( double tol , ModParam issueMod )
+{
+ if( f_level + 1 >= get_num_levels() )
+  throw( std::logic_error( "HQPBlock::skip_level: the current level is the "
+                           "last one" ) );
+ if( ! ( AR & HasVar ) )
+  throw( std::logic_error( "HQPBlock::skip_level: the Variable are not "
+                           "there" ) );
+ if( ! ( tol >= 0 ) )
+  throw( std::invalid_argument( "HQPBlock::skip_level: negative "
+                                "tolerance" ) );
+
+ set_level_state( f_level , kFixed , tol , issueMod , 0 , true );
+ ++f_level;
+ set_level_state( f_level , kFree , 0 , issueMod );
+ set_level_in_objective( f_level , true , issueMod );
+ return( true );
+
+ }  // end( HQPBlock::skip_level )
+
+/*--------------------------------------------------------------------------*/
+
 double HQPBlock::level_slacks( Index p , Vec_double & v ,
                                Vec_double & w ) const
 {
@@ -2482,18 +2504,23 @@ void HQPBlock::update_rows( bool eq , const SparseMatrix & M ,
 /*--------------------------------------------------------------------------*/
 
 void HQPBlock::set_level_state( Index p , level_state s , double tol ,
-                                ModParam issueMod , double rel )
+                                ModParam issueMod , double rel , bool zero )
 {
  if( ( v_lvl_state[ p ] == s ) && ( s != kFixed ) )
   return;
 
  if( AR & HasVar ) {
   Vec_double v , w;
-  if( s == kFixed ) {
-   level_slacks( p , v , w );
-   for( auto & wi : w )
-    wi = ( 1 + rel ) * wi + tol;
+  if( ( s == kFixed ) && zero ) {
+   v.assign( get_num_eq_rows( p ) , 0.0 );
+   w.assign( get_num_ineq_rows( p ) , tol );
    }
+  else
+   if( s == kFixed ) {
+    level_slacks( p , v , w );
+    for( auto & wi : w )
+     wi = ( 1 + rel ) * wi + tol;
+    }
 
   auto fix = [ & ]( ColVariable & var , double val ) {
    if( s == kFree ) {
