@@ -129,6 +129,45 @@ namespace SMSpp_di_unipi_it
  * with its arithmetic contracted into fused multiply-adds, as clang does
  * by default where the processor has them).
  *
+ * With intEqReduction == 1 the equality rows of each level but the last,
+ * their slacks fixed at their value exactly rather than up to the primal
+ * tolerance, are eliminated before the next level together with the
+ * coordinates they fix, and so are the hard equality rows (those that DAQP
+ * makes immutable) in the working set: with \f$ u = R x \f$ the variables
+ * of the dual of DAQP, each row is taken by a Householder reflection \f$ Q
+ * \f$ that zeros it but in one coordinate, applied to \f$ u \f$ and to the
+ * rows not eliminated, \f$ u = Q [ y ; z ] \f$ with \f$ y \f$ fixed by the
+ * rows eliminated, and the next levels are solved in \f$ z \f$ alone, since
+ * \f$ \| u \|^2 = \| y \|^2 + \| z \|^2 \f$; the LDP of DAQP then has
+ * \f$ n - \mathrm{rank}( E ) \f$ columns, with \f$ E \f$ the rows
+ * eliminated, and \f$ R \f$ is not factorized anew. The rows are taken in
+ * the order of a rank-revealing QR, by Householder reflections with column
+ * pivoting [see
+ *
+ *   P. Businger, G.H. Golub, "Linear least squares solutions by Householder
+ *   transformations", Numerische Mathematik 7:269-276, 1965],
+ *
+ * the hard ones first, and a row whose residual is at most \f$ 10^{-10} \f$
+ * of its norm is implied by those before it and left out, so that the
+ * working set of the next levels has no dependent rows; without the
+ * elimination it carries all the equality rows of the levels solved (e.g.,
+ * the dynamics of a Model Predictive Control), and DAQP may cycle on it. An
+ * eliminated row holds exactly in \f$ z \f$, hence its slack needs no
+ * room of the primal tolerance. The hierarchical mode of DAQP [see
+ *
+ *   D. Arnstrom, G. Garofalo, "Prioritized constraints in
+ *   optimization-based control", arXiv 2512.18458, 2025]
+ *
+ * eliminates the rows it fixes in the same way since its release 0.11, in
+ * the order of its working set; that release is not required here, but
+ * only the primitives of DAQP that the HQPDAQPSolver uses anyway, the rows
+ * reduced being a copy of those of the workspace, which is given back at
+ * the end of compute() with \f$ u \f$ mapped back by the reflections.
+ * Also, the equality rows of a level are immutable in the working set while
+ * the level is solved, as DAQP would otherwise remove one whose multiplier
+ * has the sign of the other side and add it back; the rows eliminated in a
+ * compute() are mutable again at its end.
+ *
  * compute() throws std::invalid_argument if the Block is not an HQPBlock
  * (e.g., an HQPDistBlock), if it has nonlinear hard rows or rows in its
  * group "link", if intProxCenter == 1, since the regularization of DAQP has
@@ -149,6 +188,7 @@ class HQPDAQPSolver : public HQPSolver
  /// public enum for the int parameters of HQPDAQPSolver
  enum int_par_type_HQPDS {
   intWarmStart = intLastHQPSPar ,  ///< start from the previous working set
+  intEqReduction ,                 ///< eliminate the equality rows
   intLastHQPDSPar  ///< first allowed int parameter for derived classes
   };
 
@@ -183,6 +223,11 @@ class HQPDAQPSolver : public HQPSolver
   * - intWarmStart [1]: 1, each compute() starts the solve of each level
   *   from the rows of that level in the working set at the end of the
   *   previous one [see the general notes]; 0, from no working set;
+  *
+  * - intEqReduction [0]: 1, the equality rows of each level but the last
+  *   and the hard ones are eliminated, with the coordinates they fix,
+  *   before the next level [see the general notes]; 0, they stay in the
+  *   LDP, with their slacks fixed;
   *
   * - intMaxIter [10000]: the maximum number of iterations of DAQP over all
   *   the levels in a compute(), after which it stops with kStopIter. */
@@ -297,6 +342,8 @@ class HQPDAQPSolver : public HQPSolver
  [[nodiscard]] int get_dflt_int_par( idx_type par ) const override {
   if( par == intWarmStart )
    return( 1 );
+  if( par == intEqReduction )
+   return( 0 );
   if( par == intMaxIter )
    return( 10000 );
   return( HQPSolver::get_dflt_int_par( par ) );
@@ -321,6 +368,8 @@ class HQPDAQPSolver : public HQPSolver
  [[nodiscard]] int get_int_par( idx_type par ) const override {
   if( par == intWarmStart )
    return( f_warm_start );
+  if( par == intEqReduction )
+   return( f_eq_red );
   if( par == intMaxIter )
    return( f_max_iter );
   return( HQPSolver::get_int_par( par ) );
@@ -346,6 +395,8 @@ class HQPDAQPSolver : public HQPSolver
   const override {
   if( name == "intWarmStart" )
    return( intWarmStart );
+  if( name == "intEqReduction" )
+   return( intEqReduction );
   return( HQPSolver::int_par_str2idx( name ) );
   }
 
@@ -366,9 +417,9 @@ class HQPDAQPSolver : public HQPSolver
 
  [[nodiscard]] const std::string & int_par_idx2str( idx_type idx )
   const override {
-  static const std::string par = "intWarmStart";
-  if( idx == intWarmStart )
-   return( par );
+  static const std::string pars[] = { "intWarmStart" , "intEqReduction" };
+  if( ( idx >= intWarmStart ) && ( idx < intLastHQPDSPar ) )
+   return( pars[ idx - intWarmStart ] );
   return( HQPSolver::int_par_idx2str( idx ) );
   }
 
@@ -412,6 +463,15 @@ class HQPDAQPSolver : public HQPSolver
  int solve_levels( int & iters );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// eliminates the equality rows \p cand with the coordinates they fix
+ /** Eliminates the rows of \p cand, the equality rows of the level just
+  * solved, and the hard equality rows in the working set, by a
+  * rank-revealing QR, those implied by the rows eliminated before them
+  * left out [see intEqReduction]. */
+
+ void freeze( const std::vector< int > & cand );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// the primal tolerance of DAQP that gives dblFAccSol on the rows
 
  [[nodiscard]] double primal_tol( void ) const;
@@ -426,6 +486,7 @@ class HQPDAQPSolver : public HQPSolver
  std::unique_ptr< DAQPData > f_daqp;  ///< the workspace of DAQP, if any
 
  int f_warm_start = 1;        ///< intWarmStart
+ int f_eq_red = 0;            ///< intEqReduction
  int f_max_iter = 10000;      ///< intMaxIter
  double f_primal_tol = 1e-6;  ///< dblFAccSol
  double f_dual_tol = 1e-12;   ///< dblDualTol

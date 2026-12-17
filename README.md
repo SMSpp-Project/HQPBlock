@@ -94,7 +94,11 @@ those of `HQPSolver`, with the solution of the whole hierarchy as that of
 every level, and no duals. The levels are solved as in `daqp_hiqp()` but
 for the slack of an equality row, which is fixed on both sides up to the
 primal tolerance of DAQP, as `HQPSolver` does, rather than only on the side
-it violates.
+it violates. With `intEqReduction` 1 the equality rows of each level and
+the hard ones are instead eliminated, with the coordinates they fix,
+before the next level (Householder reflections with column pivoting, the
+rows implied by the others left out), so that the working set of the next
+levels does not carry them and DAQP does not cycle on it.
 
 `HQPDistBlock` is the same hierarchy with its variables split among owners,
 e.g., the robots of a multi-robot Model Predictive Control, so that it can
