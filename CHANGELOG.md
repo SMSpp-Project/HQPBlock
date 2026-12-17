@@ -88,6 +88,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the two, and a row whose right-hand side is `+ infinity` is never
   violated
 
+- the Doxygen of `HQPStageSolver` gives the sources of its method, the
+  primal active-set method for convex QPs (Nocedal and Wright) and the
+  Riccati recursion of a cost-to-go and of a constraint-to-go (Laine and
+  Tomlin, Rao et al.), and says that the inequality tasks as least-squares
+  terms with the exact search along the step are our construction; that of
+  `intRelaxLower` of `HQPSolver` says why 1 is the default
+
 - a level of `HQPSolver` that its inner Solver ends with `kOK` while a row
   of the `HQPBlock` imposed by separation is violated (the loop of solves
   stopped by its cap on the passes) ends with `kStopIter` rather than `kOK`

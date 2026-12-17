@@ -135,6 +135,24 @@ namespace SMSpp_di_unipi_it
  * violates them by more than dblFeasTol is solved again with a larger
  * tolerance of the rank decisions [see dblRankTol].
  *
+ * The method is the primal active-set method for convex QPs [see, e.g.,
+ * J. Nocedal, S. J. Wright, "Numerical Optimization", 2nd ed., Springer,
+ * 2006, chapter 16, doi 10.1007/978-0-387-40065-5], in which the rows of
+ * the levels \f$ q < p \f$ are the constraints; the inequality tasks of
+ * level \f$ p \f$ are rather least-squares terms of the objective, those of
+ * \f$ \mathcal{V} \f$ in each subproblem, with the exact search along the
+ * piecewise quadratic objective, which is our construction. The
+ * subproblems are linear-quadratic optimal control problems with stage
+ * equalities, solved by the Riccati recursion of a cost-to-go and of a
+ * constraint-to-go [see StageEQP] as in [F. Laine, C. Tomlin, "Efficient
+ * computation of feedback control for equality-constrained LQR", 2019
+ * International Conference on Robotics and Automation (ICRA), 6748-6754,
+ * 2019, doi 10.1109/ICRA.2019.8793566]; the recursion of a cost-to-go for
+ * Model Predictive Control without stage equalities is that of [C. V. Rao,
+ * S. J. Wright, J. B. Rawlings, "Application of interior-point methods to
+ * model predictive control", Journal of Optimization Theory and
+ * Applications 99(3), 723-757, 1998, doi 10.1023/A:1021711402723].
+ *
  * The working set and \f$ \mathcal{V} \f$ of the last compute() are kept:
  * with intWarmStart == 1 the next compute() first solves the subproblem with
  * the rows active at its starting point and those of the previous working
