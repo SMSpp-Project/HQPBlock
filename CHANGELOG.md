@@ -48,6 +48,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only where the QR factorization cannot prove the rank that the singular
   values give; `get_stage_steps()`, `get_num_qr()` and `get_num_svd()`
   count them, and the log of a `compute()` prints them
+- `intResUpdate` of `HQPStageSolver`, 0 by default: with `k > 0` an
+  iteration computes the products of the rows with the step once and
+  updates the residuals of the tasks of the level and the slacks of the
+  hard rows along the steps, computing them anew every `k` steps and where
+  the multipliers are read; `get_num_refresh()` counts them
+- `intWarmStart` 2 of `HQPStageSolver`: a `compute()` first tries the
+  working set and the violated tasks of the previous one shifted by one
+  stage, as in the next step of a Model Predictive Control, then by index;
+  with `intLogVerb` 1 the log gives how much of them is in the final ones,
+  by index and shifted, with 3 their rows; `warm_shifted()` says which
+  one was taken
 - `vstrInnerCfg` and `vintLevelBSCfg` of `HQPSolver`: the inner Solver of
   level `p` is taken from the `BlockSolverConfig` of the filename
   `vstrInnerCfg[ vintLevelBSCfg[ p ] ]`, that of `strInnerBSC` if there is
@@ -76,6 +87,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that `x` are all in the model holding
 
 ### Changed
+
+- the search along the step of `HQPStageSolver`
+  (`HQPStageSolver::piecewise_min()`, now public) takes the breakpoints in
+  order from a heap and updates the slope across them, in O(l + j log l)
+  rather than O(j l) for l inequality tasks and j breakpoints passed, with
+  the slope computed anew on the segment found and on the previous one,
+  hence the same result as before
 
 - the violation of a nonlinear hard row `g_i( x ) = phi_i( x ) + l_i' x <=
   u_i` is relative to the scale `max{ 1 , |u_i| , |phi_i( x )| , |l_i|'

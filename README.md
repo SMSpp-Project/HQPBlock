@@ -136,7 +136,12 @@ change; a subproblem recomputes the recursion only from the last stage
 whose rows or violated tasks have changed down to stage 0
 (`intIncremental`), and its rank decisions are taken by QR factorizations
 with column pivoting, with a singular value decomposition only where these
-cannot prove the rank (`intRankQR`). It needs only Eigen.
+cannot prove the rank (`intRankQR`). The search along the step takes the
+breakpoints from a heap; the residuals of the rows may be updated along the
+steps rather than computed anew at each iteration (`intResUpdate`), and the
+working set of the previous solve may be shifted by one stage, as in the
+next step of a Model Predictive Control (`intWarmStart` 2). It needs only
+Eigen.
 
 An `HQPBlock` is serialized into and deserialized out of netCDF, with the
 rows in compressed sparse row form and the stage structure, if any, in the

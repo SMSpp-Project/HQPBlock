@@ -159,7 +159,13 @@ namespace SMSpp_di_unipi_it
  * set (by their index in the HQPBlock) and with the previous \f$ \mathcal{V}
  * \f$, and starts from its solution if it satisfies all the rows, from its
  * starting point otherwise; e.g., the same level in the next step of a
- * Model Predictive Control.
+ * Model Predictive Control. With intWarmStart == 2 it first tries them
+ * shifted by one stage, since stage \f$ k \f$ of a step of a Model
+ * Predictive Control is stage \f$ k + 1 \f$ of the previous one: the \f$ \pi
+ * \f$-th inequality row of level \f$ q \f$ of stage \f$ k \f$ takes the state
+ * of the \f$ \pi \f$-th one of stage \f$ k + 1 \f$ if the two stages have as
+ * many of them, and keeps its own otherwise (e.g., the rows of the last
+ * stage); if this fails, it tries them by index as with 1.
  *
  * The data are read through the methods of the HQPBlock (the matrices, the
  * right-hand sides, the weights, the regularization and its center, the
@@ -174,7 +180,9 @@ namespace SMSpp_di_unipi_it
  * stage 0, also from a compute() to the next one [see intIncremental]; its
  * rank decisions are taken by QR factorizations with column pivoting,
  * which give the rank of the singular value decomposition or call it [see
- * intRankQR].
+ * intRankQR]. The search along the step finds the breakpoints in order
+ * from a heap [see piecewise_min()], and the residuals of the rows may be
+ * updated along the steps rather than computed anew [see intResUpdate].
  *
  * compute() throws std::invalid_argument if the Block is not an HQPBlock,
  * if it has no stage structure or it has hard rows [see
@@ -203,6 +211,7 @@ class HQPStageSolver : public Solver
   intWarmStart = intLastAlgPar ,  ///< warm start from the previous compute()
   intIncremental ,  ///< recompute only the stages whose data changed
   intRankQR ,       ///< rank decisions by QR with column pivoting
+  intResUpdate ,    ///< residuals of the rows updated along the steps
   intLastHQPSSPar  ///< first allowed int parameter for derived classes
   };
 
@@ -406,6 +415,40 @@ class HQPStageSolver : public Solver
   bool f_qr = true;               ///< use_qr in the last solve()
   };
 
+/*--------------------------------------------------------------------------*/
+ /// the minimizer on [ 0 , T ] of a convex piecewise quadratic function
+ /** Returns the minimizer on \f$ [ 0 , T ] \f$ of the convex piecewise
+  * quadratic function \f$ \Lambda \f$ whose derivative is
+  *
+  * \f[
+  *   \Lambda'( t ) = b + a t + \sum_i w_i \sigma_i \max \{ 0 , \rho_i +
+  *   \sigma_i t \} \;,
+  * \f]
+  *
+  * with \f$ a \geq 0 \f$ and \f$ w \geq 0 \f$: the objective of a level along
+  * a step, whose inequality tasks are the terms. \f$ \Lambda' \f$ is
+  * affine, \f$ \alpha + \beta t \f$, between the breakpoints \f$ t_i = -
+  * \rho_i / \sigma_i \f$ in \f$ ( 0 , T ) \f$, which are taken in increasing
+  * order from a heap: at \f$ t_i \f$ the term \f$ i \f$ enters the sums
+  * \f$ \alpha = b + \sum_i w_i \rho_i \sigma_i \f$ and \f$ \beta = a + \sum_i
+  * w_i \sigma_i^2 \f$ if \f$ \sigma_i > 0 \f$ and leaves them otherwise, up
+  * to the first segment \f$ ( t_a , t_b ) \f$ with \f$ \alpha + \beta t_b
+  * \geq 0 \f$, whose minimizer is \f$ t_a \f$ if \f$ \alpha + \beta t_a
+  * \geq 0 \f$ and \f$ - \alpha / \beta \f$ (within the segment) otherwise.
+  * On that segment and on the previous one, \f$ \alpha \f$ and \f$ \beta
+  * \f$ are computed anew from all the terms that are positive at the
+  * midpoint, and if these sums do not confirm the segment the search moves
+  * on with them; hence the result is that of computing them anew on every
+  * segment up to the first one where the derivative becomes nonnegative,
+  * bit by bit, unless the rounding makes the sign of \f$ \alpha + \beta t_b
+  * \f$ not monotone along the segments. The cost is \f$ O( l + j \log l )
+  * \f$, \f$ l \f$ the number of terms and \f$ j \f$ that of the breakpoints
+  * passed, rather than \f$ O( j l ) \f$. */
+
+ static double piecewise_min( double a , double b , const Vec_double & w ,
+			      const Vec_double & rho ,
+			      const Vec_double & sigma , double T );
+
 /*---------------------- CONSTRUCTOR AND DESTRUCTOR ------------------------*/
  /// constructor: the HQPStageSolver has no Block
 
@@ -435,8 +478,14 @@ class HQPStageSolver : public Solver
   * - intWarmStart [1]: 0, each compute() starts from the rows active at
   *   its starting point only; 1, it first tries the working set and the
   *   violated tasks of the previous compute(), by the index of the rows in
-  *   the HQPBlock [see the general notes]; the other values are reserved
-  *   for warm starts still to be defined, and rejected;
+  *   the HQPBlock; 2, it first tries them shifted by one stage, then by
+  *   index [see the general notes], and with intLogVerb >= 1 it prints how
+  *   much of the working set and of \f$ \mathcal{V} \f$ of the previous
+  *   compute() are in those of this one, by index and shifted, as \f$ |
+  *   \mathcal{W} \cap \mathcal{W}' | / | \mathcal{W} \cup \mathcal{W}' | \f$
+  *   ("same" the previous one \f$ \mathcal{W}' \f$ by index, "shifted" by
+  *   the shift above, "moved" by the shift alone, without the rows that keep
+  *   their own state); the other values are rejected;
   *
   * - intIncremental [1]: 0, each subproblem runs the recursion of StageEQP
   *   over all the stages; 1, only the stages whose data differ from those
@@ -454,12 +503,33 @@ class HQPStageSolver : public Solver
   *   values [see StageEQP::use_qr]; the solution is the same but for
   *   rounding;
   *
+  * - intResUpdate [0]: 0, each iteration computes anew the residuals of the
+  *   rows that it reads, \f$ e = A_p z - b_p \f$ and \f$ r = C_p z - d_p \f$
+  *   of the tasks of the level and the slacks \f$ \varsigma = f - F z \f$
+  *   of the hard rows, at the current point \f$ z \f$ and along the step
+  *   \f$ \Delta z \f$, which takes about 7 products of a matrix of rows by
+  *   a vector; \f$ k > 0 \f$, it computes once the products \f$ A_p \Delta
+  *   z \f$, \f$ C_p \Delta z \f$ and \f$ F \Delta z \f$, which the test of
+  *   the working set at \f$ z + \Delta z \f$, the blocking rows and the
+  *   search along the step read together with the residuals kept, and after
+  *   a step of length \f$ t \f$ it updates them as \f$ e \leftarrow e + t
+  *   A_p \Delta z \f$, \f$ r \leftarrow r + t C_p \Delta z \f$, \f$
+  *   \varsigma \leftarrow \varsigma - t F \Delta z \f$; they are computed
+  *   anew every \f$ k \f$ steps and at each iteration that does not move,
+  *   where the multipliers are read and the method may stop (and if the
+  *   violated tasks are then not those of the subproblem, it is solved
+  *   again), so that the optimality is decided on exact residuals; the
+  *   rounding of the updates may change the steps on degenerate levels,
+  *   and hence the iterations, not the solution but for rounding;
+  *
   * - intMaxIter [10000]: the maximum number of subproblems solved by a
   *   compute(), after which it stops with kStopIter;
   *
   * - intLogVerb [0]: if positive, a line for each compute() is printed on
   *   the log, if larger than 1 also one for each iteration, if larger than
-  *   2 also one for each rank tolerance tried [see dblRankTol]. */
+  *   2 also one for each rank tolerance tried [see dblRankTol] and the
+  *   rows of the working set and of \f$ \mathcal{V} \f$ at the end, by
+  *   their index among the inequality rows of the HQPBlock. */
 
  void set_par( idx_type par , int value ) override;
 
@@ -593,6 +663,19 @@ class HQPStageSolver : public Solver
 
  [[nodiscard]] bool warm_started( void ) const { return( f_warm ); }
 
+ /// returns true if that working set was shifted by one stage
+ /** Returns true if the last compute() started from the solution of the
+  * subproblem of the working set of the previous one shifted by one stage
+  * [see intWarmStart]. */
+
+ [[nodiscard]] bool warm_shifted( void ) const { return( f_shifted ); }
+
+ /// returns the times the residuals were computed anew by the last compute()
+ /** Returns the times the residuals of the rows were computed anew by the
+  * last compute() with intResUpdate > 0 [see set_par()], 0 otherwise. */
+
+ [[nodiscard]] long get_num_refresh( void ) const { return( f_n_refresh ); }
+
 /*----------------- METHODS FOR HANDLING THE PARAMETERS --------------------*/
  /// returns the number of int parameters, those of Solver included
 
@@ -616,6 +699,8 @@ class HQPStageSolver : public Solver
    return( 1 );
   if( par == intMaxIter )
    return( 10000 );
+  if( par == intResUpdate )
+   return( 0 );
   return( Solver::get_dflt_int_par( par ) );
   }
 
@@ -640,6 +725,8 @@ class HQPStageSolver : public Solver
    return( f_incremental );
   if( par == intRankQR )
    return( f_rank_qr );
+  if( par == intResUpdate )
+   return( f_res_update );
   if( par == intMaxIter )
    return( f_max_iter );
   if( par == intLogVerb )
@@ -671,6 +758,8 @@ class HQPStageSolver : public Solver
    return( intIncremental );
   if( name == "intRankQR" )
    return( intRankQR );
+  if( name == "intResUpdate" )
+   return( intResUpdate );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -694,7 +783,7 @@ class HQPStageSolver : public Solver
  [[nodiscard]] const std::string &
  int_par_idx2str( idx_type idx ) const override {
   static const std::string pars[] = { "intWarmStart" , "intIncremental" ,
-				      "intRankQR" };
+				      "intRankQR" , "intResUpdate" };
   if( ( idx >= intWarmStart ) && ( idx < intLastHQPSSPar ) )
    return( pars[ idx - intWarmStart ] );
   return( Solver::int_par_idx2str( idx ) );
@@ -777,10 +866,13 @@ class HQPStageSolver : public Solver
   * a compute(). If the solution violates a row of the working set by more
   * than dblFeasTol, as rows dependent but for rounding can make it do, it
   * is solved again with the tolerance of the rank decisions multiplied by
-  * 100, up to 1e-6. */
+  * 100, up to 1e-6. If z and slk are given, the slack of a row at zbar is
+  * that slk holds at z minus its product with zbar - z, which is written
+  * in v_hs for all the hard rows. */
 
  void solve_eqp( const std::vector< char > & work ,
-		 const std::vector< char > & viol , Vec & zbar );
+		 const std::vector< char > & viol , Vec & zbar ,
+		 const Vec * z = nullptr , const Vec_double * slk = nullptr );
 
  /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// the slack \f$ f - a^\top z \f$ of the hard row t at z
@@ -792,11 +884,28 @@ class HQPStageSolver : public Solver
 
  [[nodiscard]] double level_objective( const Vec & z ) const;
 
+ /// the same, with e = A_p z - b_p and r = C_p z - d_p given
+
+ [[nodiscard]] double level_objective( const Vec & z , const Vec_double & e ,
+				       const Vec_double & r ) const;
+
+ /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the rows that take the state of the rows in L shifted by one stage
+ /** Returns, in increasing order, the inequality rows of the levels up to
+  * the current one whose state in the shift by one stage [see
+  * intWarmStart] is that of a row in L (their index among the inequality
+  * rows of the HQPBlock); if moved, only those that take it from another
+  * row. */
+
+ [[nodiscard]] std::vector< Index >
+ shift_rows( const std::vector< Index > & L , bool moved = false ) const;
+
 /*--------------------------- PROTECTED FIELDS -----------------------------*/
 
  int f_warm_start = 1;      ///< intWarmStart
  int f_incremental = 1;     ///< intIncremental
  int f_rank_qr = 1;         ///< intRankQR
+ int f_res_update = 0;      ///< intResUpdate
  int f_max_iter = 10000;    ///< intMaxIter
  int f_verb = 0;            ///< intLogVerb
  double f_rank_tol = 0;     ///< dblRankTol
@@ -858,6 +967,8 @@ class HQPStageSolver : public Solver
  int f_status = kUnEval;  ///< the status of the last compute()
  bool f_has_sol = false;  ///< a solution is there
  bool f_warm = false;     ///< the last compute() started warm
+ bool f_shifted = false;  ///< from the working set shifted by one stage
+ long f_n_refresh = 0;    ///< the residuals computed anew in it
  long f_iter = 0;         ///< the subproblems solved in it
  double f_incons = 0;     ///< the largest inconsistency in it
  long f_steps = 0;        ///< the stages of the recursion done in it
@@ -871,6 +982,9 @@ class HQPStageSolver : public Solver
  Index f_ws_level = Inf< Index >();  ///< their level
  std::vector< Index > v_W;           ///< the inequality rows in it
  std::vector< Index > v_V;           ///< the violated tasks of the level
+
+ /// for each hard row, its product with the step of the last subproblem
+ Vec_double v_hs;
 
 /*--------------------- PRIVATE PART OF THE CLASS --------------------------*/
 

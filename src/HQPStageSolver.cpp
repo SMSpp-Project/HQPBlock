@@ -29,6 +29,8 @@
 
 #include <iomanip>
 
+#include <iterator>
+
 #include <limits>
 
 #include "HQPStageSolver.h"
@@ -223,48 +225,114 @@ double row_dot( const HQPBlock::SparseMatrix & M , Index h , const Vec & z )
  return( v );
  }
 
+}  // end( unnamed namespace )
+
 /*--------------------------------------------------------------------------*/
-// the minimizer on [ 0 , T ] of the convex piecewise quadratic function
-// whose derivative is b + a t + sum_i w_i max( 0 , rho_i + sigma_i t )
-// sigma_i
+/*--------------------------- STATIC METHODS -------------------------------*/
+/*--------------------------------------------------------------------------*/
 
-double piecewise_min( double a , double b , const std::vector< double > & w ,
-		      const std::vector< double > & rho ,
-		      const std::vector< double > & sigma , double T )
+double HQPStageSolver::piecewise_min( double a , double b ,
+				      const Vec_double & w ,
+				      const Vec_double & rho ,
+				      const Vec_double & sigma , double T )
 {
- std::vector< double > bp;
- for( Index i = 0 ; i < rho.size() ; ++i )
-  if( sigma[ i ] != 0 ) {
-   const double t = -rho[ i ] / sigma[ i ];
-   if( ( t > 0 ) && ( t < T ) )
-    bp.push_back( t );
-   }
- std::sort( bp.begin() , bp.end() );
- bp.push_back( T );
+ if( ! ( T > 0 ) )
+  return( T );
+ const Index l = rho.size();
 
- double ta = 0;
- for( double tb : bp ) {
-  if( tb <= ta )
-   continue;
-  // on ( ta , tb ) the derivative is alpha + beta t
+ // the derivative alpha + beta t on ( ta , tb ) from all the terms positive
+ // at the midpoint, and whether it is nonnegative at tb
+ auto exact = [ & ]( double ta , double tb , double & alpha ,
+		     double & beta ) {
   const double tm = ( ta + tb ) / 2;
-  double alpha = b , beta = a;
-  for( Index i = 0 ; i < rho.size() ; ++i )
+  alpha = b;
+  beta = a;
+  for( Index i = 0 ; i < l ; ++i )
    if( rho[ i ] + sigma[ i ] * tm > 0 ) {
     alpha += w[ i ] * rho[ i ] * sigma[ i ];
     beta += w[ i ] * sigma[ i ] * sigma[ i ];
     }
-  if( alpha + beta * tb >= 0 ) {
-   if( alpha + beta * ta >= 0 )
-    return( ta );
-   return( std::clamp( -alpha / beta , ta , tb ) );
+  return( alpha + beta * tb >= 0 );
+  };
+ auto argmin = []( double ta , double tb , double alpha , double beta ) {
+  if( alpha + beta * ta >= 0 )
+   return( ta );
+  return( std::clamp( -alpha / beta , ta , tb ) );
+  };
+
+ // the terms positive right after 0, and the heap of the breakpoints
+ using Bp = std::pair< double , Index >;
+ std::vector< Bp > bp;
+ double alpha = b , beta = a;
+ for( Index i = 0 ; i < l ; ++i ) {
+  if( ( rho[ i ] > 0 ) || ( ( rho[ i ] == 0 ) && ( sigma[ i ] > 0 ) ) ) {
+   alpha += w[ i ] * rho[ i ] * sigma[ i ];
+   beta += w[ i ] * sigma[ i ] * sigma[ i ];
    }
+  if( sigma[ i ] != 0 ) {
+   const double t = -rho[ i ] / sigma[ i ];
+   if( ( t > 0 ) && ( t < T ) )
+    bp.emplace_back( t , i );
+   }
+  }
+ std::make_heap( bp.begin() , bp.end() , std::greater< Bp >() );
+
+ // the end of the segment starting at ta, after the terms that change sign
+ // at ta have entered or left the sums
+ auto next_end = [ & ]( double ta ) {
+  while( ( ! bp.empty() ) && ( bp.front().first <= ta ) ) {
+   const Index i = bp.front().second;
+   std::pop_heap( bp.begin() , bp.end() , std::greater< Bp >() );
+   bp.pop_back();
+   const double da = w[ i ] * rho[ i ] * sigma[ i ];
+   const double db = w[ i ] * sigma[ i ] * sigma[ i ];
+   if( sigma[ i ] > 0 ) {
+    alpha += da;
+    beta += db;
+    }
+   else {
+    alpha -= da;
+    beta -= db;
+    }
+   }
+  return( bp.empty() ? T : bp.front().first );
+  };
+
+ // the first segment where the running sums say that the derivative
+ // becomes nonnegative, or the last one
+ std::vector< double > ends{ 0 };
+ for( ; ; ) {
+  const double tb = next_end( ends.back() );
+  ends.push_back( tb );
+  if( ( alpha + beta * tb >= 0 ) || ( tb >= T ) )
+   break;
+  }
+
+ // confirmed by the sums computed anew, going back while the previous
+ // segment has the derivative nonnegative as well
+ Index j = ends.size() - 2;
+ double al , be;
+ if( exact( ends[ j ] , ends[ j + 1 ] , al , be ) ) {
+  while( j > 0 ) {
+   double al2 , be2;
+   if( ! exact( ends[ j - 1 ] , ends[ j ] , al2 , be2 ) )
+    break;
+   --j;
+   al = al2;
+   be = be2;
+   }
+  return( argmin( ends[ j ] , ends[ j + 1 ] , al , be ) );
+  }
+
+ // not confirmed: forward, with the sums computed anew on each segment
+ for( double ta = ends.back() ; ta < T ; ) {
+  const double tb = next_end( ta );
+  if( exact( ta , tb , al , be ) )
+   return( argmin( ta , tb , al , be ) );
   ta = tb;
   }
  return( T );
  }
-
-}  // end( unnamed namespace )
 
 /*--------------------------------------------------------------------------*/
 /*---------------------------- StageEQP ------------------------------------*/
@@ -543,10 +611,16 @@ void HQPStageSolver::set_par( idx_type par , int value )
 {
  switch( par ) {
   case( intWarmStart ):
-   if( ( value < 0 ) || ( value > 1 ) )
+   if( ( value < 0 ) || ( value > 2 ) )
     throw( std::invalid_argument( "HQPStageSolver::set_par: intWarmStart "
-				  "is not 0 or 1" ) );
+				  "is not 0, 1 or 2" ) );
    f_warm_start = value;
+   break;
+  case( intResUpdate ):
+   if( value < 0 )
+    throw( std::invalid_argument( "HQPStageSolver::set_par: negative "
+				  "intResUpdate" ) );
+   f_res_update = value;
    break;
   case( intIncremental ):
   case( intRankQR ):
@@ -949,7 +1023,8 @@ void HQPStageSolver::write_stage( Index k )
 
 void HQPStageSolver::solve_eqp( const std::vector< char > & work ,
 				const std::vector< char > & viol ,
-				Vec & zbar )
+				Vec & zbar , const Vec * z ,
+				const Vec_double * slk )
 {
  const Index N = f_N;
  auto & E = f_eqp;
@@ -988,12 +1063,21 @@ void HQPStageSolver::solve_eqp( const std::vector< char > & work ,
   f_n_qr += E.n_qr;
   f_n_svd += E.n_svd;
   to_columns( zbar );
+  if( z ) {
+   const Vec dz = zbar - *z;
+   v_hs.resize( v_hard.size() );
+   for( Index t = 0 ; t < v_hard.size() ; ++t ) {
+    const auto & hr = v_hard[ t ];
+    v_hs[ t ] =
+      row_dot( hr.eq ? f_hb->get_A( hr.q ) : f_hb->get_C( hr.q ) , hr.h , dz );
+    }
+   }
   bool ok = true;
   double worst = 0;
   for( Index t = 0 ; t < v_hard.size() ; ++t )
    if( work[ t ] ) {
-    const double r =
-      std::abs( hard_slack( t , zbar ) ) / ( 1 + std::abs( v_hard[ t ].rhs ) );
+    const double sl = z ? ( *slk )[ t ] - v_hs[ t ] : hard_slack( t , zbar );
+    const double r = std::abs( sl ) / ( 1 + std::abs( v_hard[ t ].rhs ) );
     worst = std::max( worst , r );
     if( r > f_feas_tol )
      ok = false;
@@ -1023,21 +1107,33 @@ double HQPStageSolver::hard_slack( Index t , const Vec & z ) const
 double HQPStageSolver::level_objective( const Vec & z ) const
 {
  const auto & hb = *f_hb;
+ const auto & A = hb.get_A( f_p );
+ const auto & C = hb.get_C( f_p );
+ const Index e0 = hb.get_eq_start( f_p ) , i0 = hb.get_ineq_start( f_p );
+ Vec_double e( A.rows() ) , r( C.rows() );
+ for( Index h = 0 ; h < e.size() ; ++h )
+  e[ h ] = row_dot( A , h , z ) - hb.get_b()[ e0 + h ];
+ for( Index h = 0 ; h < r.size() ; ++h )
+  r[ h ] = row_dot( C , h , z ) - hb.get_d()[ i0 + h ];
+ return( level_objective( z , e , r ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+double HQPStageSolver::level_objective( const Vec & z , const Vec_double & e ,
+					const Vec_double & r ) const
+{
+ const auto & hb = *f_hb;
  double val = 0;
 
- const auto & A = hb.get_A( f_p );
  const Index e0 = hb.get_eq_start( f_p );
- for( Index h = 0 ; h < Index( A.rows() ) ; ++h ) {
-  const double v =
-    hb.get_we()[ e0 + h ] * ( row_dot( A , h , z ) - hb.get_b()[ e0 + h ] );
+ for( Index h = 0 ; h < e.size() ; ++h ) {
+  const double v = hb.get_we()[ e0 + h ] * e[ h ];
   val += v * v;
   }
- const auto & C = hb.get_C( f_p );
  const Index i0 = hb.get_ineq_start( f_p );
- for( Index h = 0 ; h < Index( C.rows() ) ; ++h ) {
-  const double w =
-    std::max( 0.0 , hb.get_wi()[ i0 + h ] *
-		     ( row_dot( C , h , z ) - hb.get_d()[ i0 + h ] ) );
+ for( Index h = 0 ; h < r.size() ; ++h ) {
+  const double w = std::max( 0.0 , hb.get_wi()[ i0 + h ] * r[ h ] );
   val += w * w;
   }
 
@@ -1054,6 +1150,44 @@ double HQPStageSolver::level_objective( const Vec & z ) const
  }
 
 /*--------------------------------------------------------------------------*/
+
+std::vector< Block::Index >
+HQPStageSolver::shift_rows( const std::vector< Index > & L , bool moved ) const
+{
+ const auto & hb = *f_hb;
+ const Index nin = hb.get_ineq_start( f_p + 1 );
+ std::vector< char > in( nin , 0 );
+ for( auto i : L )
+  if( i < nin )
+   in[ i ] = 1;
+
+ // by level, the rows of each stage in their order; the pi-th row of stage
+ // k takes the state of the pi-th one of stage k + 1 if the two stages have
+ // as many rows of the level, its own otherwise
+ std::vector< Index > rows;
+ std::vector< std::vector< Index > > by;
+ std::vector< Index > from;
+ for( Index q = 0 ; q <= f_p ; ++q ) {
+  const Index i0 = hb.get_ineq_start( q ) , m = hb.get_num_ineq_rows( q );
+  by.assign( f_N + 1 , {} );
+  from.resize( m );
+  for( Index h = 0 ; h < m ; ++h ) {
+   from[ h ] = i0 + h;
+   if( ! v_in_rows[ i0 + h ].empty )
+    by[ v_in_rows[ i0 + h ].stage ].push_back( i0 + h );
+   }
+  for( Index k = 0 ; k < f_N ; ++k )
+   if( by[ k ].size() == by[ k + 1 ].size() )
+    for( Index h = 0 ; h < by[ k ].size() ; ++h )
+     from[ by[ k ][ h ] - i0 ] = by[ k + 1 ][ h ];
+  for( Index h = 0 ; h < m ; ++h )
+   if( in[ from[ h ] ] && ( ( ! moved ) || ( from[ h ] != i0 + h ) ) )
+    rows.push_back( i0 + h );
+  }
+ return( rows );
+ }
+
+/*--------------------------------------------------------------------------*/
 /*--------------------- METHODS FOR SOLVING THE MODEL ----------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -1063,6 +1197,8 @@ int HQPStageSolver::compute( bool changedvars )
 
  f_has_sol = false;
  f_warm = false;
+ f_shifted = false;
+ f_n_refresh = 0;
  f_iter = 0;
  f_incons = 0;
  f_steps = f_n_qr = f_n_svd = 0;
@@ -1271,37 +1407,71 @@ int HQPStageSolver::compute( bool changedvars )
   incons_tol = std::max( incons_tol , std::abs( hr.rhs ) );
  incons_tol = f_feas_tol * ( 1 + incons_tol );
 
- // the working set and the violated tasks of the previous compute(); if
- // the subproblem they give is solved by a feasible point that violates the
- // same tasks, the first iteration starts there with its solution
+ // the working set and the violated tasks of the previous compute(), first
+ // shifted by one stage with intWarmStart 2; if the subproblem they give is
+ // solved by a feasible point, the first iteration starts there with its
+ // solution, and with the solution itself if it violates the same tasks
  bool reuse = false;
- if( ( f_warm_start == 1 ) && ( f_ws_level == f_p ) ) {
-  auto wtry = work;
-  for( auto i : v_W )
-   if( ( i < nin ) && ( hard_of[ i ] != Inf< Index >() ) )
-    wtry[ hard_of[ i ] ] = 1;
-  std::vector< char > vtry( v_task_in.size() , 0 );
-  for( auto i : v_V )
-   if( ( i < nin ) && ( task_of[ i ] != Inf< Index >() ) )
-    vtry[ task_of[ i ] ] = 1;
+ const bool prev = ( f_ws_level == f_p );
+ if( f_warm_start && prev ) {
   const double inc0 = f_incons;
-  f_incons = 0;
-  solve_eqp( wtry , vtry , zbar );
-  if( ( f_incons <= incons_tol ) && ( ! infeasible( zbar , wtry ) ) ) {
-   z = zbar;
-   work = std::move( wtry );
-   f_warm = true;
-   start_violated = false;
-   reuse = ( violated_tasks( z ) == vtry );
+  double incw = 0;
+  for( int sh = ( f_warm_start == 2 ) ; sh >= 0 ; --sh ) {
+   auto wtry = work;
+   for( auto i : sh ? shift_rows( v_W ) : v_W )
+    if( ( i < nin ) && ( hard_of[ i ] != Inf< Index >() ) )
+     wtry[ hard_of[ i ] ] = 1;
+   std::vector< char > vtry( v_task_in.size() , 0 );
+   for( auto i : sh ? shift_rows( v_V ) : v_V )
+    if( ( i < nin ) && ( task_of[ i ] != Inf< Index >() ) )
+     vtry[ task_of[ i ] ] = 1;
+   f_incons = 0;
+   solve_eqp( wtry , vtry , zbar );
+   incw = std::max( incw , f_incons );
+   if( ( f_incons <= incons_tol ) && ( ! infeasible( zbar , wtry ) ) ) {
+    z = zbar;
+    work = std::move( wtry );
+    f_warm = true;
+    f_shifted = sh;
+    start_violated = false;
+    reuse = ( violated_tasks( z ) == vtry );
+    break;
+    }
    }
-  f_incons = std::max( inc0 , f_incons );
+  f_incons = std::max( inc0 , incw );
   }
 
- // the minimizer along d = zbar - z on [ 0 , T ] of the objective of the
- // level, and its derivative at 0
+ // the residuals re = A_p z - b and rr = C_p z - d of the tasks of the
+ // level, and their products se = A_p dz and sr = C_p dz with a step
  const auto & Ap = hb->get_A( f_p );
  const auto & Cp = hb->get_C( f_p );
  const Index pe = hb->get_eq_start( f_p ) , pi = hb->get_ineq_start( f_p );
+ Vec_double re( Ap.rows() ) , se( Ap.rows() ) , rr( Cp.rows() ) ,
+   sr( Cp.rows() );
+ auto task_res = [ & ]( void ) {
+  for( Index h = 0 ; h < Index( Ap.rows() ) ; ++h )
+   re[ h ] = row_dot( Ap , h , z ) - b[ pe + h ];
+  for( Index h = 0 ; h < Index( Cp.rows() ) ; ++h )
+   rr[ h ] = row_dot( Cp , h , z ) - d[ pi + h ];
+  };
+ auto task_step = [ & ]( const Vec & dz ) {
+  for( Index h = 0 ; h < Index( Ap.rows() ) ; ++h )
+   se[ h ] = row_dot( Ap , h , dz );
+  for( Index h = 0 ; h < Index( Cp.rows() ) ; ++h )
+   sr[ h ] = row_dot( Cp , h , dz );
+  };
+ // the tasks violated at z, from rr
+ auto violated_res = [ & ]( void ) {
+  std::vector< char > viol( v_task_in.size() , 0 );
+  for( Index t = 0 ; t < v_task_in.size() ; ++t ) {
+   const Index i = v_task_in[ t ];
+   viol[ t ] = ( rr[ i - pi ] > 1e-15 * ( 1 + std::abs( d[ i ] ) ) );
+   }
+  return( viol );
+  };
+
+ // the minimizer along d = zbar - z on [ 0 , T ] of the objective of the
+ // level, and its derivative at 0, from re, se, rr and sr
  const double eps = hb->get_regularization();
  const auto & rw = hb->get_regularization_weights();
  const auto & ctr = hb->get_center();
@@ -1309,26 +1479,22 @@ int HQPStageSolver::compute( bool changedvars )
   double a = 0 , bb = 0;
   for( Index h = 0 ; h < Index( Ap.rows() ) ; ++h ) {
    const double w2 = we[ pe + h ] * we[ pe + h ];
-   const double rho = row_dot( Ap , h , z ) - b[ pe + h ];
-   const double sig = row_dot( Ap , h , dz );
-   a += w2 * sig * sig;
-   bb += w2 * rho * sig;
+   a += w2 * se[ h ] * se[ h ];
+   bb += w2 * re[ h ] * se[ h ];
    }
   for( Index j = 0 ; j < z.size() ; ++j ) {
    const double r = eps * ( rw.empty() ? 1.0 : rw[ j ] );
    a += r * dz( j ) * dz( j );
    bb += r * ( z( j ) - ( ctr.empty() ? 0.0 : ctr[ j ] ) ) * dz( j );
    }
-  Vec_double w( Cp.rows() ) , rho( Cp.rows() ) , sig( Cp.rows() );
+  Vec_double w( Cp.rows() );
   slope0 = bb;
   for( Index h = 0 ; h < Index( Cp.rows() ) ; ++h ) {
    w[ h ] = wi[ pi + h ] * wi[ pi + h ];
-   rho[ h ] = row_dot( Cp , h , z ) - d[ pi + h ];
-   sig[ h ] = row_dot( Cp , h , dz );
-   if( rho[ h ] > 0 )
-    slope0 += w[ h ] * rho[ h ] * sig[ h ];
+   if( rr[ h ] > 0 )
+    slope0 += w[ h ] * rr[ h ] * sr[ h ];
    }
-  return( piecewise_min( a , bb , w , rho , sig , T ) );
+  return( piecewise_min( a , bb , w , rr , sr , T ) );
   };
 
  // the projection steps: the rows violated at the start are in the working
@@ -1375,7 +1541,25 @@ int HQPStageSolver::compute( bool changedvars )
    }
   }
 
- // the primal active-set iterations
+ // the primal active-set iterations; with intResUpdate, the residuals at z
+ // are kept, updated along the steps and computed anew every f_res_update
+ // steps and where z does not move
+ const bool upd = ( f_res_update > 0 );
+ Vec_double sl;  // the slacks of the hard rows at z
+ int since = 0;
+ bool fresh = false;
+ auto refresh = [ & ]( void ) {
+  task_res();
+  sl.resize( v_hard.size() );
+  for( Index t = 0 ; t < v_hard.size() ; ++t )
+   sl[ t ] = slack( t , z );
+  since = 0;
+  fresh = true;
+  ++f_n_refresh;
+  };
+ if( upd && ( status == kOK ) )
+  refresh();
+
  std::vector< char > viol;
  while( status == kOK ) {
   if( f_iter >= f_max_iter ) {
@@ -1383,11 +1567,16 @@ int HQPStageSolver::compute( bool changedvars )
    break;
    }
 
-  viol = violated_tasks( z );
-  if( reuse )
+  viol = upd ? violated_res() : violated_tasks( z );
+  if( reuse ) {
    zbar = z;
+   v_hs.assign( v_hard.size() , 0.0 );
+   }
   else
-   solve_eqp( work , viol , zbar );
+   if( upd )
+    solve_eqp( work , viol , zbar , &z , &sl );
+   else
+    solve_eqp( work , viol , zbar );
   reuse = false;
   const Vec dz = zbar - z;
 
@@ -1399,10 +1588,11 @@ int HQPStageSolver::compute( bool changedvars )
    // a row blocks if the whole step would violate it by more than half
    // its tolerance, so that a row dependent on the working set, which the
    // step moves only by rounding, does not
-   const double s = row_dot( hard_row( t ) , v_hard[ t ].h , dz );
-   const double sl = slack( t , z );
-   if( ( s > 0 ) && ( sl - s < -tol_of( t ) / 2 ) ) {
-    const double tt = std::max( 0.0 , sl ) / s;
+   const double s =
+     upd ? v_hs[ t ] : row_dot( hard_row( t ) , v_hard[ t ].h , dz );
+   const double slt = upd ? sl[ t ] : slack( t , z );
+   if( ( s > 0 ) && ( slt - s < -tol_of( t ) / 2 ) ) {
+    const double tt = std::max( 0.0 , slt ) / s;
     if( tt < T ) {
      T = tt;
      blk = t;
@@ -1410,9 +1600,13 @@ int HQPStageSolver::compute( bool changedvars )
     }
    }
 
+  if( ! upd )
+   task_res();
+  task_step( dz );
   double slope0 = 0;
   const double tstar = line( dz , T , slope0 );
-  const double phi = level_objective( z );
+  const double phi =
+    upd ? level_objective( z , re , rr ) : level_objective( z );
   // z solves the subproblem if the step is 0; a step that is not a descent
   // one, which only rounding in an ill-conditioned subproblem gives (z is on
   // its rows), is taken to its end, so that the multipliers are read at the
@@ -1442,6 +1636,13 @@ int HQPStageSolver::compute( bool changedvars )
    }
 
   if( still ) {
+   // the multipliers are read, and the method may stop, on the residuals
+   // computed anew and on the subproblem of the tasks violated there
+   if( upd && ( ! fresh ) ) {
+    refresh();
+    if( violated_res() != viol )
+     continue;
+    }
    // the most negative multiplier of an inequality row of the working set
    double mmin = -f_dual_tol;
    Index out = Inf< Index >();
@@ -1467,6 +1668,17 @@ int HQPStageSolver::compute( bool changedvars )
   z += t * dz;
   if( ( blk != Inf< Index >() ) && ( t >= T ) )
    work[ blk ] = 1;
+  if( upd ) {
+   for( Index h = 0 ; h < re.size() ; ++h )
+    re[ h ] += t * se[ h ];
+   for( Index h = 0 ; h < rr.size() ; ++h )
+    rr[ h ] += t * sr[ h ];
+   for( Index r = 0 ; r < sl.size() ; ++r )
+    sl[ r ] -= t * v_hs[ r ];
+   fresh = false;
+   if( ++since >= f_res_update )
+    refresh();
+   }
   }
 
  f_status = status;
@@ -1487,21 +1699,54 @@ int HQPStageSolver::compute( bool changedvars )
    }
   f_value = hb->get_objective_scale() * ( fixed / 2 + level_objective( z ) );
 
-  v_W.clear();
+  std::vector< Index > W , V;
   for( Index t = 0 ; t < v_hard.size() ; ++t )
    if( ( ! v_hard[ t ].eq ) && work[ t ] )
-    v_W.push_back( v_hard[ t ].i );
-  v_V.clear();
+    W.push_back( v_hard[ t ].i );
   viol = violated_tasks( z );
   for( Index t = 0 ; t < v_task_in.size() ; ++t )
    if( viol[ t ] )
-    v_V.push_back( v_task_in[ t ] );
+    V.push_back( v_task_in[ t ] );
+
+  // how much of the previous working set and violated tasks are in these,
+  // by index, shifted by one stage, and moved by the shift alone
+  if( f_log && f_verb && ( f_warm_start == 2 ) && prev ) {
+   auto overlap = []( const std::vector< Index > & A ,
+		      const std::vector< Index > & B ) {
+    std::vector< Index > c;
+    std::set_intersection( A.begin() , A.end() , B.begin() , B.end() ,
+			   std::back_inserter( c ) );
+    return( std::to_string( c.size() ) + "/" +
+	    std::to_string( A.size() + B.size() - c.size() ) );
+    };
+   *f_log << "HQPStageSolver: level " << f_p << " overlap W same "
+	  << overlap( W , v_W ) << " shifted "
+	  << overlap( W , shift_rows( v_W ) ) << " moved "
+	  << overlap( W , shift_rows( v_W , true ) ) << " V same "
+	  << overlap( V , v_V ) << " shifted "
+	  << overlap( V , shift_rows( v_V ) ) << " moved "
+	  << overlap( V , shift_rows( v_V , true ) ) << std::endl;
+   }
+  if( f_log && ( f_verb > 2 ) ) {
+   *f_log << "HQPStageSolver: level " << f_p << " W";
+   for( auto i : W )
+    *f_log << " " << i;
+   *f_log << std::endl << "HQPStageSolver: level " << f_p << " V";
+   for( auto i : V )
+    *f_log << " " << i;
+   *f_log << std::endl;
+   }
+
+  v_W = std::move( W );
+  v_V = std::move( V );
   f_ws_level = f_p;
   }
 
  if( f_log && f_verb )
   *f_log << "HQPStageSolver: level " << f_p << " status " << f_status
-	 << " iterations " << f_iter << ( f_warm ? " (warm)" : "" )
+	 << " iterations " << f_iter
+	 << ( f_warm ? ( f_shifted ? " (warm, shifted)" : " (warm)" ) : "" )
+	 << ( upd ? " refreshes " + std::to_string( f_n_refresh ) : "" )
 	 << " stages " << f_steps << " QR " << f_n_qr << " SVD " << f_n_svd
 	 << " |W| " << v_W.size() << " |V| " << v_V.size() << " inconsistency "
 	 << std::setprecision( 3 ) << f_incons << " value "
