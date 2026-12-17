@@ -21,7 +21,9 @@
 /*------------------------------ INCLUDES ----------------------------------*/
 /*--------------------------------------------------------------------------*/
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <iomanip>
 
 #include "HQPSolver.h"
@@ -115,6 +117,12 @@ void HQPSolver::set_par( idx_type par , int value )
   case( intOneInner ):
    f_one = value ? 1 : 0;
    break;
+  case( intMergeZero ):
+   if( ( value < 0 ) || ( value > 2 ) )
+    throw( std::invalid_argument( "HQPSolver::set_par: intMergeZero "
+                                  "must be 0, 1 or 2" ) );
+   f_merge = value;
+   break;
   case( intLogVerb ):
    f_verb = value;
    break;
@@ -127,14 +135,18 @@ void HQPSolver::set_par( idx_type par , int value )
 
 void HQPSolver::set_par( idx_type par , double value )
 {
- if( ( par != dblSlackTol ) && ( par != dblSlackRelTol ) ) {
+ if( ( par != dblSlackTol ) && ( par != dblSlackRelTol ) &&
+     ( par != dblMergeTol ) ) {
   Solver::set_par( par , value );
   return;
   }
  if( ! ( value >= 0 ) )
   throw( std::invalid_argument( "HQPSolver::set_par: negative " +
                                 dbl_par_idx2str( par ) ) );
- ( par == dblSlackTol ? f_tol : f_rel ) = value;
+ if( par == dblMergeTol )
+  f_mtol = value;
+ else
+  ( par == dblSlackTol ? f_tol : f_rel ) = value;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -231,13 +243,21 @@ int HQPSolver::compute( bool changedvars )
   ~Release() { s->unlock(); }
   } release{ this };
 
- v_stat.clear();
- v_xl.clear();
- v_vl.clear();
- v_wl.clear();
+ // the levels zero at the previous compute(), all of their slacks within
+ // dblMergeTol, which intMergeZero merges into the next ones
+ std::vector< char > was_zero;
+ if( f_merge )
+  for( std::size_t p = 0 ; p < v_vl.size() ; ++p ) {
+   double mx = 0;
+   for( double v : v_vl[ p ] )
+    mx = std::max( mx , std::abs( v ) );
+   for( double w : v_wl[ p ] )
+    mx = std::max( mx , w );
+   was_zero.push_back( ( p < v_stat.size() ) && ( v_stat[ p ] == kOK ) &&
+                       ( mx <= f_mtol ) );
+   }
+
  v_prev = std::move( v_obj );
- v_obj.clear();
- v_val.clear();
 
  // the inner Solvers dropped by an NBModification are created anew
  if( v_inner.empty() )
@@ -245,6 +265,12 @@ int HQPSolver::compute( bool changedvars )
 
  auto hb = dynamic_cast< HQPLevelBlock * >( f_Block );
  if( ( ! hb ) || v_inner.empty() || ( ! hb->get_num_levels() ) ) {
+  v_stat.clear();
+  v_xl.clear();
+  v_vl.clear();
+  v_wl.clear();
+  v_obj.clear();
+  v_val.clear();
   return( f_status = kError );
   }
 
@@ -264,167 +290,223 @@ int HQPSolver::compute( bool changedvars )
  const int verb = f_verb;
  const Index P = hb->get_num_levels();
 
- lock_block();
- hb->reset_levels( f_relax );
- hb->set_center( {} );
- unlock_block();
-
- f_status = kOK;
  f_iter = 0;
  auto hq = dynamic_cast< HQPBlock * >( hb );
- for( Index p = 0 ; p < P ; ++p ) {
-  const auto start = std::chrono::steady_clock::now();
-  const auto iter0 = f_iter;
-  const auto sep0 = hq ? hq->get_num_separations() : 0;
-
-  // the inner Solver of a level is created the first time the level is
-  // solved, and it loads the HQPBlock as it is then; with intOneInner,
-  // that of the first level with the same BlockSolverConfig solves all
-  // the levels that have it
-  Index k = p;
-  if( f_one ) {
-   const int c = level_BSCfg( p );
-   k = 0;
-   while( level_BSCfg( k ) != c )
-    ++k;
-   }
-  if( v_inner.size() <= p )
-   v_inner.resize( p + 1 , nullptr );
-  if( ! v_inner[ k ] )
-   v_inner[ k ] = new_inner( k );
-
-  auto inner = v_inner[ k ];
-  if( ! inner ) {
-   v_stat.push_back( kError );
-   f_status = kError;
-   if( f_log && verb )
-    *f_log << "HQPSolver: level " << p << " has no inner Solver"
-           << std::endl;
-   break;
-   }
-
-  // the scale of the level, from the value of its Objective (the slacks
-  // and the regularization) in the previous compute(), computed at the
-  // solution rather than asked to the inner Solver, whose bounds may be
-  // something else (e.g., those of the dual of a Lagrangian one)
-  const auto scale_of = []( double v ) {
-   return( ( v > 1e-10 ) && ( v < Inf< double >() ) ? 1 / v : 1.0 );
-   };
-  const bool known = ( p < v_prev.size() );
-  double scale = 1;
-  if( f_scale ) {
-   lock_block();
-   if( known )
-    scale = scale_of( v_prev[ p ] );
-   else
-    if( f_scale == 2 ) {
-     // the value of the slacks of the levels up to p at the current x,
-     // that of the previous level, at which level p starts
-     double v0 = 0;
-     Vec_double v , w;
-     for( Index q = 0 ; q <= p ; ++q )
-      v0 += hb->level_slacks( q , v , w );
-     scale = scale_of( v0 );
-     }
-   hb->set_objective_scale( scale );
-   unlock_block();
-   }
-
-  int st = inner->compute();
-  f_iter += inner->get_elapsed_iterations();
-
-  // the first time, a level whose value is below a tenth of that at which
-  // it has been scaled is solved again at its scale, starting from the
-  // solution just found, which is kept if the inner Solver fails there
-  const auto solved = [ & ]( int s ) {
-   return( ( s >= kOK ) && ( s < kError ) && inner->has_var_solution() );
-   };
-  bool kept = false;
-  if( f_scale && ( ! known ) && solved( st ) ) {
-   lock_block();
-   inner->get_var_solution();
-   const double v = objective_value( hb ) / scale;
-   Vec_double x0;
-   hb->get_x_values( x0 );
-   unlock_block();
-   if( scale_of( v ) > 10 * scale ) {
-    scale = scale_of( v );
-    lock_block();
-    hb->set_objective_scale( scale );
-    unlock_block();
-    const int st0 = st;
-    st = inner->compute();
-    f_iter += inner->get_elapsed_iterations();
-    if( ! solved( st ) ) {
-     if( f_log && verb )
-      *f_log << "HQPSolver: level " << p << " solved again at its scale "
-             << "with status " << st << ", the first solution kept"
-             << std::endl;
-     st = st0;
-     kept = true;
-     lock_block();
-     hb->set_x_values( x0 );
-     unlock_block();
-     }
-    }
-   }
-  v_stat.push_back( st );
-  if( ( ! kept ) && ( ! solved( st ) ) )
-  {
-   f_status = ( ( st >= kOK ) && ( st < kError ) ) ? kError : st;
-   if( f_log && verb )
-    *f_log << "HQPSolver: level " << p << " stopped with status " << st
-           << std::endl;
-   break;
-   }
-  if( ( st != kOK ) && ( f_status == kOK ) )
-   f_status = st;
+ bool merge = ! was_zero.empty();
+ for( bool redo = true ; redo ; merge = false ) {
+  redo = false;
+  v_stat.clear();
+  v_xl.clear();
+  v_vl.clear();
+  v_wl.clear();
+  v_obj.clear();
+  v_val.clear();
 
   lock_block();
-  if( ! kept )
-   inner->get_var_solution();
-
-  // a loop of cuts stopped before the cuts converged is no solution
-  if( hq && ( st == kOK ) && ( ! hq->cut_rows_hold() ) ) {
-   v_stat.back() = st = kStopIter;
-   if( f_status == kOK )
-    f_status = kStopIter;
-   if( f_log && verb )
-    *f_log << "HQPSolver: level " << p << ": the cuts of the nonlinear "
-           << "hard rows have not converged" << std::endl;
-   }
-
-  if( f_scale )
-   v_obj.push_back( objective_value( hb ) / scale );
-
-  Vec_double x;
-  hb->get_x_values( x );
-  Vec_double v , w;
-  v_val.push_back( hb->level_slacks( p , v , w ) );
-  v_vl.push_back( std::move( v ) );
-  v_wl.push_back( std::move( w ) );
-
-  if( f_log && verb ) {
-   *f_log << "HQPSolver: level " << std::setw( 3 ) << p << " status "
-          << std::setw( 3 ) << st << " value " << std::setprecision( 12 )
-          << v_val.back() << " iter " << f_iter - iter0;
-   if( hq )
-    *f_log << " passes " << hq->get_num_separations() - sep0 << " lazy "
-           << hq->get_lazy_rows().size() << " cuts "
-           << hq->get_cut_rows().size();
-   const std::chrono::duration< double > t =
-    std::chrono::steady_clock::now() - start;
-   *f_log << " time " << t.count() << std::endl;
-   }
-
-  if( p + 1 < P ) {
-   if( f_prox )
-    hb->set_center( x );
-   hb->next_level( f_tol , eModBlck , f_rel );
-   }
-  v_xl.push_back( std::move( x ) );
+  hb->reset_levels( f_relax );
+  hb->set_center( {} );
   unlock_block();
-  }
+
+  // the levels merged into the next one to be solved: with intMergeZero,
+  // a level zero at the previous compute() (all of them with 2, those of
+  // the leading run with 1), not the last one, is not solved, its slacks
+  // fixed at 0 (and its rows enforced) in the next level [see
+  // HQPLevelBlock::skip_level()]; if the next level then fails, e.g.,
+  // infeasible as the merged level is not zero any longer, the cascade is
+  // solved anew without merging
+  std::vector< Index > pend;
+  Index nmerged = 0;
+
+  f_status = kOK;
+  for( Index p = 0 ; p < P ; ++p ) {
+   if( merge && ( p + 1 < P ) && ( p < was_zero.size() ) && was_zero[ p ] &&
+       ( ( f_merge == 2 ) || ( p == nmerged ) ) ) {
+    lock_block();
+    const bool skipped = hb->skip_level( f_tol , eModBlck );
+    unlock_block();
+    if( skipped ) {
+     pend.push_back( p );
+     ++nmerged;
+     if( f_log && verb )
+      *f_log << "HQPSolver: level " << std::setw( 3 ) << p
+             << " merged into the next one" << std::endl;
+     continue;
+     }
+    merge = false;  // not supported by the Block
+    }
+
+   const auto start = std::chrono::steady_clock::now();
+   const auto iter0 = f_iter;
+   const auto sep0 = hq ? hq->get_num_separations() : 0;
+
+   // the inner Solver of a level is created the first time the level is
+   // solved, and it loads the HQPBlock as it is then; with intOneInner,
+   // that of the first level with the same BlockSolverConfig solves all
+   // the levels that have it
+   Index k = p;
+   if( f_one ) {
+    const int c = level_BSCfg( p );
+    k = 0;
+    while( level_BSCfg( k ) != c )
+     ++k;
+    }
+   if( v_inner.size() <= p )
+    v_inner.resize( p + 1 , nullptr );
+   if( ! v_inner[ k ] )
+    v_inner[ k ] = new_inner( k );
+
+   auto inner = v_inner[ k ];
+   if( ! inner ) {
+    v_stat.push_back( kError );
+    f_status = kError;
+    if( f_log && verb )
+     *f_log << "HQPSolver: level " << p << " has no inner Solver"
+            << std::endl;
+    break;
+    }
+
+   // the scale of the level, from the value of its Objective (the slacks
+   // and the regularization) in the previous compute(), computed at the
+   // solution rather than asked to the inner Solver, whose bounds may be
+   // something else (e.g., those of the dual of a Lagrangian one)
+   const auto scale_of = []( double v ) {
+    return( ( v > 1e-10 ) && ( v < Inf< double >() ) ? 1 / v : 1.0 );
+    };
+   const bool known = ( p < v_prev.size() );
+   double scale = 1;
+   if( f_scale ) {
+    lock_block();
+    if( known )
+     scale = scale_of( v_prev[ p ] );
+    else
+     if( f_scale == 2 ) {
+      // the value of the slacks of the levels up to p at the current x,
+      // that of the previous level, at which level p starts
+      double v0 = 0;
+      Vec_double v , w;
+      for( Index q = 0 ; q <= p ; ++q )
+       v0 += hb->level_slacks( q , v , w );
+      scale = scale_of( v0 );
+      }
+    hb->set_objective_scale( scale );
+    unlock_block();
+    }
+
+   int st = inner->compute();
+   f_iter += inner->get_elapsed_iterations();
+
+   // the first time, a level whose value is below a tenth of that at which
+   // it has been scaled is solved again at its scale, starting from the
+   // solution just found, which is kept if the inner Solver fails there
+   const auto solved = [ & ]( int s ) {
+    return( ( s >= kOK ) && ( s < kError ) && inner->has_var_solution() );
+    };
+   bool kept = false;
+   if( f_scale && ( ! known ) && solved( st ) ) {
+    lock_block();
+    inner->get_var_solution();
+    const double v = objective_value( hb ) / scale;
+    Vec_double x0;
+    hb->get_x_values( x0 );
+    unlock_block();
+    if( scale_of( v ) > 10 * scale ) {
+     scale = scale_of( v );
+     lock_block();
+     hb->set_objective_scale( scale );
+     unlock_block();
+     const int st0 = st;
+     st = inner->compute();
+     f_iter += inner->get_elapsed_iterations();
+     if( ! solved( st ) ) {
+      if( f_log && verb )
+       *f_log << "HQPSolver: level " << p << " solved again at its scale "
+              << "with status " << st << ", the first solution kept"
+              << std::endl;
+      st = st0;
+      kept = true;
+      lock_block();
+      hb->set_x_values( x0 );
+      unlock_block();
+      }
+     }
+    }
+   if( ( ! pend.empty() ) && ( ( st != kOK ) || ( ( ! kept ) &&
+                                                  ( ! solved( st ) ) ) ) ) {
+    if( f_log && verb )
+     *f_log << "HQPSolver: level " << p << " with the merged ones stopped "
+            << "with status " << st << ", the cascade anew" << std::endl;
+    redo = true;
+    break;
+    }
+   for( std::size_t q = 0 ; q < pend.size() ; ++q )
+    v_stat.push_back( st );
+   v_stat.push_back( st );
+   if( ( ! kept ) && ( ! solved( st ) ) )
+   {
+    f_status = ( ( st >= kOK ) && ( st < kError ) ) ? kError : st;
+    if( f_log && verb )
+     *f_log << "HQPSolver: level " << p << " stopped with status " << st
+            << std::endl;
+    break;
+    }
+   if( ( st != kOK ) && ( f_status == kOK ) )
+    f_status = st;
+
+   lock_block();
+   if( ! kept )
+    inner->get_var_solution();
+
+   // a loop of cuts stopped before the cuts converged is no solution
+   if( hq && ( st == kOK ) && ( ! hq->cut_rows_hold() ) ) {
+    v_stat.back() = st = kStopIter;
+    if( f_status == kOK )
+     f_status = kStopIter;
+    if( f_log && verb )
+     *f_log << "HQPSolver: level " << p << ": the cuts of the nonlinear "
+            << "hard rows have not converged" << std::endl;
+    }
+
+   Vec_double x;
+   hb->get_x_values( x );
+   Vec_double v , w;
+   for( const Index q : pend ) {  // the merged levels, at the same x
+    if( f_scale )
+     v_obj.push_back( 0 );
+    v_val.push_back( hb->level_slacks( q , v , w ) );
+    v_vl.push_back( std::move( v ) );
+    v_wl.push_back( std::move( w ) );
+    v_xl.push_back( x );
+    }
+   pend.clear();
+
+   if( f_scale )
+    v_obj.push_back( objective_value( hb ) / scale );
+   v_val.push_back( hb->level_slacks( p , v , w ) );
+   v_vl.push_back( std::move( v ) );
+   v_wl.push_back( std::move( w ) );
+
+   if( f_log && verb ) {
+    *f_log << "HQPSolver: level " << std::setw( 3 ) << p << " status "
+           << std::setw( 3 ) << st << " value " << std::setprecision( 12 )
+           << v_val.back() << " iter " << f_iter - iter0;
+    if( hq )
+     *f_log << " passes " << hq->get_num_separations() - sep0 << " lazy "
+            << hq->get_lazy_rows().size() << " cuts "
+            << hq->get_cut_rows().size();
+    const std::chrono::duration< double > t =
+     std::chrono::steady_clock::now() - start;
+    *f_log << " time " << t.count() << std::endl;
+    }
+
+   if( p + 1 < P ) {
+    if( f_prox )
+     hb->set_center( x );
+    hb->next_level( f_tol , eModBlck , f_rel );
+    }
+   v_xl.push_back( std::move( x ) );
+   unlock_block();
+   }
+  }  // end( for( redo ) )
 
  if( f_scale ) {
   lock_block();

@@ -77,8 +77,13 @@ level in the previous step, or of a first solve, or with 2 of the slacks
 at the solution of the previous level), which changes no minimizer and
 lets an inner Solver whose tolerances are absolute in practice (e.g., a
 decomposition, on levels of values of 1e-6) see a level of value about 1.
-All that `HQPSolver` uses of the Block is in the interface
-`HQPLevelBlock`, which `HQPBlock` implements and so does `HQPDistBlock`.
+With `intMergeZero` a level that was zero at the previous `compute()` (all
+of its slacks within `dblMergeTol`) is not solved but merged into the next
+one, its slacks fixed at 0 and its rows enforced, which is exact if it is
+still zero and makes the next level infeasible otherwise, in which case
+the cascade is solved anew. All that `HQPSolver` uses of the Block is in
+the interface `HQPLevelBlock`, which `HQPBlock` implements and so does
+`HQPDistBlock` (but for the merging of the levels).
 
 `HQPDAQPSolver`, built if [DAQP](https://github.com/darnstrom/daqp) is
 found with the weights of its soft constraints (`daqp_set_soft_weights()`),

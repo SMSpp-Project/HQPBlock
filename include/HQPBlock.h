@@ -128,6 +128,19 @@ class HQPLevelBlock : public Block
                           double rel = 0 ) = 0;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// moves from level p to p + 1 with the slacks of p at 0, if supported
+ /** Moves the abstract representation from the current level p to level
+  * p + 1 as next_level() does, but with the slacks of level p fixed at 0,
+  * those of the inequality rows at \p tol, rather than at their values at
+  * the current \f$ x \f$, so that level p + 1 is solved with the tasks of
+  * level p as hard rows [see HQPBlock::skip_level()]; returns false, and
+  * does nothing, if this is not supported, as by default. */
+
+ virtual bool skip_level( double tol = 0 , ModParam issueMod = eModBlck ) {
+  return( false );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// computes the slacks of level p at the current \f$ x \f$
  /** Writes in \p v and \p w the slacks of level p at the current \f$ x \f$
   * [see get_x_values()] and returns the value \f$ \|v\|^2 / 2 + \|w\|^2 /
@@ -1489,6 +1502,18 @@ class HQPBlock : public HQPLevelBlock
                   double rel = 0 ) override;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// moves from level p to p + 1 with the slacks of p at 0
+ /** As next_level(), but the slacks of level p are fixed at \f$ v_p = 0
+  * \f$ and \f$ w_p = \tau \f$, \f$ \tau \geq 0 \f$ given by \p tol,
+  * whatever \f$ x \f$, i.e., the tasks of level p become hard rows of
+  * level p + 1 (with the tolerance \f$ \tau \f$ on the inequalities); if
+  * level p is zero over the solutions of the levels above, those of level
+  * p + 1 are the same as after next_level(), else level p + 1 is
+  * infeasible. Always returns true. */
+
+ bool skip_level( double tol = 0 , ModParam issueMod = eModBlck ) override;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// computes the slacks of level p at the current values of x
  /** Writes in \p v and \p w the slacks \f$ W^e_p ( A_p x - b_p ) \f$ and
   * \f$ \max \{ 0 , W^i_p ( C_p x - d_p ) \} \f$ of level p at the current
@@ -1844,12 +1869,14 @@ class HQPBlock : public HQPLevelBlock
  /** Brings the slacks and the rows of level p to the state \p s [see
   * level_state]: kFixed fixes the slacks at their values at the current x
   * [see level_slacks()], those of the inequality rows times 1 + \p rel
-  * plus \p tol, kOff fixes them to 0 and relaxes the rows, kFree frees the
-  * slacks and enforces the rows; the changes are issued as Modification
-  * according to \p issueMod. */
+  * plus \p tol (if \p zero, at 0 those of the equality rows and at \p
+  * tol those of the inequality ones), kOff fixes them to 0 and relaxes the
+  * rows, kFree frees the slacks and enforces the rows; the changes are
+  * issued as Modification according to \p issueMod. */
 
  void set_level_state( Index p , level_state s , double tol ,
-                       ModParam issueMod , double rel = 0 );
+                       ModParam issueMod , double rel = 0 ,
+                       bool zero = false );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// puts the slacks of level p in the Objective (if in) or out of it

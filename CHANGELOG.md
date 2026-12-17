@@ -130,6 +130,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `generate_dynamic_constraints()`, given by the new
   `get_num_separations()`) and the lazy hard rows and the cuts in the
   model at its end
+- `intMergeZero` and `dblMergeTol` of `HQPSolver`, and `skip_level()` of
+  `HQPLevelBlock` and `HQPBlock`: a level whose slacks were all within
+  `dblMergeTol` at the previous `compute()` is not solved but merged into
+  the next one, its slacks fixed at 0 and its rows enforced (1, the
+  leading run of such levels; 2, all of them but the last level), and if
+  the level solved after merged ones does not end with `kOK` the cascade
+  is solved anew without merging
 
 ### Changed
 

@@ -153,6 +153,7 @@ class HQPSolver : public Solver
   intRelaxLower ,                  ///< relax the rows of the lower levels
   intLevelScale ,                  ///< each level solved at value about 1
   intOneInner ,                    ///< one inner Solver for all the levels
+  intMergeZero ,                   ///< merge the levels zero before
   intLastHQPSPar  ///< first allowed int parameter for derived classes
   };
 
@@ -160,6 +161,7 @@ class HQPSolver : public Solver
  enum dbl_par_type_HQPS {
   dblSlackTol = dblLastAlgPar ,  ///< tolerance on the fixed w
   dblSlackRelTol ,               ///< relative tolerance on the fixed w
+  dblMergeTol ,                  ///< the slacks of a level that is zero
   dblLastHQPSPar  ///< first allowed double parameter for derived classes
   };
 
@@ -195,8 +197,8 @@ class HQPSolver : public Solver
  /// constructor: the HQPSolver has no Block and no inner Solver
 
  HQPSolver( void ) : Solver() , f_bsc( nullptr ) , f_prox( 0 ) ,
-  f_relax( 1 ) , f_scale( 0 ) , f_one( 0 ) , f_verb( 0 ) , f_tol( 0 ) ,
-  f_rel( 0 ) ,
+  f_relax( 1 ) , f_scale( 0 ) , f_one( 0 ) , f_merge( 0 ) , f_verb( 0 ) ,
+  f_tol( 0 ) , f_rel( 0 ) , f_mtol( 1e-9 ) ,
   f_status( kUnEval ) ,
   f_iter( 0 ) {}
 
@@ -263,7 +265,31 @@ class HQPSolver : public Solver
   *   first level which has it, solving all the levels which have it, each
   *   one starting from its solution of the last level it has solved, which
   *   need not be feasible if another inner Solver has solved the levels in
-  *   between. */
+  *   between;
+  *
+  * - intMergeZero [0]: if 1 or 2, a level q that was zero at the previous
+  *   compute(), i.e., ended with kOK and all of its slacks within
+  *   dblMergeTol, is not solved but merged into the next one, its slacks
+  *   fixed at 0 (those of the inequality rows at dblSlackTol) and its rows
+  *   enforced [see HQPLevelBlock::skip_level()]: if level q is zero over
+  *   the solutions of the levels above, i.e., if they satisfy all of its
+  *   tasks, the solutions of level q are exactly the points there that
+  *   satisfy them, and level q + 1 over them is level q + 1 with the tasks
+  *   of q as hard rows, which is infeasible if and only if level q is not
+  *   zero; with 1 only the leading run of such levels is merged (e.g., the
+  *   levels of the joint limits and of the collisions of a Model
+  *   Predictive Control, zero at every step), with 2 every one but the
+  *   last level. If the level solved after merged ones does not end with
+  *   kOK, e.g., infeasible as a merged level is not zero any longer, the
+  *   cascade is solved anew without merging in the same compute(). A
+  *   merged level gets the status, and the solution, of the level it is
+  *   merged into, and its slacks there. Nothing is merged at the first
+  *   compute(), and nothing by a Block that does not support it. With
+  *   \f$ \varepsilon > 0 \f$ a merged level has slacks exactly 0, while
+  *   \f$ (L_q) \f$ may leave slacks of order \f$ \varepsilon \f$, so
+  *   the solution may change by as much; with intProxCenter == 1 the next
+  *   level has the center of the regularization at the solution of the
+  *   last level solved. */
 
  void set_par( idx_type par , int value ) override;
 
@@ -282,7 +308,11 @@ class HQPSolver : public Solver
   *   the relaxation of 3% of the objectives already optimised in the
   *   lexicographic planning of radiotherapy). With \f$ \delta = \tau = 0
   *   \f$ the problem of the next level has no interior, which an interior
-  *   point inner Solver may not cope with. */
+  *   point inner Solver may not cope with;
+  *
+  * - dblMergeTol [1e-9]: the largest absolute value of a slack of a
+  *   level, at the previous compute(), by which intMergeZero takes the
+  *   level as zero. */
 
  void set_par( idx_type par , double value ) override;
 
@@ -524,6 +554,8 @@ class HQPSolver : public Solver
    return( 0 );
   if( par == intOneInner )
    return( 0 );
+  if( par == intMergeZero )
+   return( 0 );
   return( Solver::get_dflt_int_par( par ) );
   }
 
@@ -532,6 +564,8 @@ class HQPSolver : public Solver
  [[nodiscard]] double get_dflt_dbl_par( idx_type par ) const override {
   if( ( par == dblSlackTol ) || ( par == dblSlackRelTol ) )
    return( 0 );
+  if( par == dblMergeTol )
+   return( 1e-9 );
   return( Solver::get_dflt_dbl_par( par ) );
   }
 
@@ -578,6 +612,8 @@ class HQPSolver : public Solver
    return( f_scale );
   if( par == intOneInner )
    return( f_one );
+  if( par == intMergeZero )
+   return( f_merge );
   if( par == intLogVerb )
    return( f_verb );
   return( Solver::get_int_par( par ) );
@@ -590,6 +626,8 @@ class HQPSolver : public Solver
    return( f_tol );
   if( par == dblSlackRelTol )
    return( f_rel );
+  if( par == dblMergeTol )
+   return( f_mtol );
   return( Solver::get_dbl_par( par ) );
   }
 
@@ -634,6 +672,8 @@ class HQPSolver : public Solver
    return( intLevelScale );
   if( name == "intOneInner" )
    return( intOneInner );
+  if( name == "intMergeZero" )
+   return( intMergeZero );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -645,6 +685,8 @@ class HQPSolver : public Solver
    return( dblSlackTol );
   if( name == "dblSlackRelTol" )
    return( dblSlackRelTol );
+  if( name == "dblMergeTol" )
+   return( dblMergeTol );
   return( Solver::dbl_par_str2idx( name ) );
   }
 
@@ -684,7 +726,8 @@ class HQPSolver : public Solver
   static const std::string pars[] = { "intProxCenter" ,
                                       "intRelaxLower" ,
                                       "intLevelScale" ,
-                                      "intOneInner" };
+                                      "intOneInner" ,
+                                      "intMergeZero" };
   if( ( idx >= intProxCenter ) && ( idx < intLastHQPSPar ) )
    return( pars[ idx - intProxCenter ] );
   return( Solver::int_par_idx2str( idx ) );
@@ -694,7 +737,8 @@ class HQPSolver : public Solver
 
  [[nodiscard]] const std::string & dbl_par_idx2str( idx_type idx )
   const override {
-  static const std::string pars[] = { "dblSlackTol" , "dblSlackRelTol" };
+  static const std::string pars[] = { "dblSlackTol" , "dblSlackRelTol" ,
+                                      "dblMergeTol" };
   if( ( idx >= dblSlackTol ) && ( idx < dblLastHQPSPar ) )
    return( pars[ idx - dblSlackTol ] );
   return( Solver::dbl_par_idx2str( idx ) );
@@ -781,9 +825,11 @@ class HQPSolver : public Solver
  int f_relax;                 ///< intRelaxLower
  int f_scale;                 ///< intLevelScale
  int f_one;                   ///< intOneInner
+ int f_merge;                 ///< intMergeZero
  int f_verb;                  ///< intLogVerb
  double f_tol;                ///< dblSlackTol
  double f_rel;                ///< dblSlackRelTol
+ double f_mtol;               ///< dblMergeTol
 
  int f_status;                ///< status of the last compute()
  long f_iter;                 ///< iterations of the inner Solvers in it

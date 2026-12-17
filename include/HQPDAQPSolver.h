@@ -175,7 +175,8 @@ namespace SMSpp_di_unipi_it
  * not 0, since DAQP fixes the slacks of a level at their values;
  * the other parameters of HQPSolver that are about its inner Solvers
  * (strInnerBSC, vstrInnerCfg, vintLevelBSCfg, intOneInner, intLevelScale)
- * are ignored, and no inner Solver is ever created. */
+ * are ignored, and no inner Solver is ever created; so are intMergeZero and
+ * dblMergeTol, as a level that is zero costs DAQP one iteration here. */
 
 class HQPDAQPSolver : public HQPSolver
 {
