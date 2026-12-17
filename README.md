@@ -77,7 +77,8 @@ enforced, which is exact if it is still zero and makes the next level
 infeasible otherwise, in which case the cascade is solved anew. All that
 `HQPSolver` uses of the Block is in the interface `HQPLevelBlock`, which
 `HQPBlock` implements and so does `HQPDistBlock` (but for the merging of
-the levels).
+the levels). Each change of level reaches the `Solver` as one
+`GroupModification`.
 
 `HQPDAQPSolver`, built if [DAQP](https://github.com/darnstrom/daqp) is
 found with the weights of its soft constraints (`daqp_set_soft_weights()`),

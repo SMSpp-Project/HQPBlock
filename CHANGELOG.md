@@ -93,6 +93,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `reset_levels()`, `next_level()` and `skip_level()` of `HQPBlock` issue
+  their `Modification` on a channel of their own, so that a `Solver`
+  receives each change of level as one `GroupModification`
+
 - the violation of a nonlinear hard row `g_i( x ) = phi_i( x ) + l_i' x <=
   u_i` is relative to the scale `max{ 1 , |u_i| , |phi_i( x )| , |l_i|'
   |x| }` of the values it compares, in the separation, in `cut_rows_hold()`
