@@ -140,6 +140,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the separation of `HQPBlock` takes the cut at x when that at the boundary
+  point is not finite (the search may end where the row is NaN), and a row
+  whose cut is lost for not being finite no longer counts as having all
+  its cuts in the model, so that `cut_rows_hold()` does not accept it
+  violated; before, with one cut per call such a row got no cut at all
+
 - `tools/trots2nc4.py` reads a sparse matrix of zeros, which MATLAB stores
   without its data, weights 1 the maximum of a structure that gets no
   dose, and takes 0 as the sufficient value of a minimized gEUD that has
