@@ -18,7 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `HQPSolver` with `intProxCenter` 0, with the same solution at every level
   (the slack of an equality row is fixed on both sides, not only on the
   violated one as in `daqp_hiqp()`); a level that DAQP gives up as
-  cycling is resumed with 10 and then 100 times as many cycles allowed
+  cycling is resumed with 10 and then 100 times as many cycles allowed;
+  with `intOptFace` 1 each level but the last is solved again without the
+  regularization (proximal point iterations), and the rows in the support
+  of its multipliers (its violated rows, its equality rows, the rows above
+  with a nonzero multiplier, by `dblFaceTol`) are frozen as equalities and
+  eliminated, with the coordinates they fix, by Householder reflections
+  with column pivoting, those implied by the others left out, which keeps
+  the working set of the next levels nondegenerate; its log gives the
+  iterations of each level and how many times DAQP cycled on it
 - `HQPBlockMod`, the physical `Modification` that an `HQPBlock` issues
   when the data of its linear rows change (`set_A()`, `set_b()`,
   `set_hard_C()`, ...), whatever its abstract representation, which may

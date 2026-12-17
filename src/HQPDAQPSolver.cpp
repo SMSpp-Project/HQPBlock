@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 #include <iomanip>
 #include <stdexcept>
@@ -47,6 +48,31 @@ using namespace SMSpp_di_unipi_it;
 // register HQPDAQPSolver in the Solver factory
 
 SMSpp_insert_in_factory_cpp_0( HQPDAQPSolver );
+
+/*--------------------------------------------------------------------------*/
+/*------------------------------- CONSTANTS --------------------------------*/
+/*--------------------------------------------------------------------------*/
+
+namespace {
+
+// the state of a row in the face of the levels [see freeze()]
+enum : char {
+ kNone = 0 ,  // not frozen
+ kFrozen ,    // frozen as an equality, in the working set
+ kImplied ,   // frozen, implied by the others, out of the working set
+ kSeed        // immutable for DAQP, its reflector taken first
+ };
+
+// a row whose residual on the rows frozen before it is at most this,
+// relative to its norm, is implied by them (as DAQP 0.12 takes it)
+constexpr double kDependent = 1e-10;
+
+// the most proximal iterations of a level, and the relative squared step
+// below which they have converged (as daqp_hiqp() of DAQP 0.12)
+constexpr int kMaxProx = 20;
+constexpr double kProxStep = 1e-12;
+
+}  // end( anonymous namespace )
 
 /*--------------------------------------------------------------------------*/
 /*------------------------------ DAQPData ----------------------------------*/
@@ -90,6 +116,21 @@ struct HQPDAQPSolver::DAQPData
  std::vector< char > chg;     ///< the rows that have changed
  std::vector< c_float > row;  ///< a row being written
  std::vector< c_float > x;    ///< the solution
+
+ std::vector< int > lit;      ///< the iterations of each level
+ std::vector< int > lcyc;     ///< the cycles of DAQP of each level
+ std::vector< char > fr;      ///< the state of each row in the face
+ std::vector< c_float > V;    ///< the Householder vectors of the face
+ std::vector< std::size_t > voff;  ///< where each one starts in V
+ std::vector< c_float > tau;  ///< their factors 2 / || v ||^2
+ std::vector< c_float > center;  ///< the center of proximal()
+ std::vector< c_float > sl;   ///< the slack fixed of each row
+ std::vector< c_float > Mh;   ///< the rows reduced by the eliminations
+ std::vector< char > gone;    ///< the rows eliminated
+ c_float * M0 = nullptr;      ///< the rows of the workspace
+ c_float * u0 = nullptr;      ///< its u
+ int n0 = 0;                  ///< its number of columns
+ int nfixed = 0;              ///< the coordinates eliminated
  };
 
 /*--------------------------------------------------------------------------*/
@@ -132,6 +173,12 @@ void HQPDAQPSolver::set_par( idx_type par , int value )
                                   "is not 0 or 1" ) );
    f_warm_start = value;
    break;
+  case( intOptFace ):
+   if( ( value < 0 ) || ( value > 1 ) )
+    throw( std::invalid_argument( "HQPDAQPSolver::set_par: intOptFace "
+                                  "is not 0 or 1" ) );
+   f_opt_face = value;
+   break;
   case( intMaxIter ):
    f_max_iter = std::max( value , 1 );
    break;
@@ -145,7 +192,7 @@ void HQPDAQPSolver::set_par( idx_type par , int value )
 void HQPDAQPSolver::set_par( idx_type par , double value )
 {
  if( ( par != dblFAccSol ) && ( par != dblDualTol ) &&
-     ( par != dblZeroReg ) ) {
+     ( par != dblZeroReg ) && ( par != dblFaceTol ) ) {
   HQPSolver::set_par( par , value );
   return;
   }
@@ -157,14 +204,17 @@ void HQPDAQPSolver::set_par( idx_type par , double value )
  else
   if( par == dblDualTol )
    f_dual_tol = value;
-  else {
-   if( ! ( value > 0 ) )
-    throw( std::invalid_argument( "HQPDAQPSolver::set_par: dblZeroReg "
-                                  "is not positive" ) );
-   if( value != f_zero_reg )
-    f_rebuild = true;
-   f_zero_reg = value;
-   }
+  else
+   if( par == dblFaceTol )
+    f_face_tol = value;
+   else {
+    if( ! ( value > 0 ) )
+     throw( std::invalid_argument( "HQPDAQPSolver::set_par: dblZeroReg "
+                                   "is not positive" ) );
+    if( value != f_zero_reg )
+     f_rebuild = true;
+    f_zero_reg = value;
+    }
  }
 
 /*--------------------------------------------------------------------------*/
@@ -378,6 +428,8 @@ int HQPDAQPSolver::compute( bool changedvars )
  // the slack of a row of a solved level, how much its upper bound has moved
  // (both bounds of an equality row are at its value [see solve_levels()])
  const auto shifted = [ & ]( int i ) {
+  if( f_opt_face )  // the bounds also moved by the eliminations
+   return( d.sl[ i ] / d.work.scaling[ i ] );
   return( d.work.dupper[ i ] / d.work.scaling[ i ] - d.bu[ i ] );
   };
  for( Index p = 0 ; p < P ; ++p ) {
@@ -407,9 +459,14 @@ int HQPDAQPSolver::compute( bool changedvars )
   v_wl.push_back( std::move( sw ) );
   v_xl.push_back( x );
   v_stat.push_back( kOK );
-  if( f_log && f_verb )
+  if( f_log && f_verb ) {
    *f_log << "HQPDAQPSolver: level " << std::setw( 3 ) << p << " value "
-          << std::setprecision( 12 ) << v_val.back() << std::endl;
+          << std::setprecision( 12 ) << v_val.back();
+   if( p < d.lit.size() )
+    *f_log << ", " << d.lit[ p ] << " iterations, " << d.lcyc[ p ]
+           << " resumed after a cycle";
+   *f_log << std::endl;
+   }
   }
 
  return( f_status = kOK );
@@ -574,17 +631,71 @@ int HQPDAQPSolver::setup( void )
 // of its equality rows go to its value, rather than only that of the side
 // the row violates, so that its slack is fixed exactly, as in an HQPSolver,
 // and the next levels cannot reduce it; each level starts from its rows
-// marked active by the previous solve; returns the exit flag, with iters
-// the iterations of all the levels
+// marked active by the previous solve; with intOptFace, the rows of the
+// optimal face of each level are frozen as equalities and eliminated
+// together with the coordinates they fix [see freeze()]; returns the exit
+// flag, with iters the iterations of all the levels
 
 int HQPDAQPSolver::solve_levels( int & iters )
 {
  auto & d = *f_daqp;
  DAQPWorkspace * work = & d.work;
- const int n = work->n;
  const int nh = int( d.bp.size() );
  const c_float tol = work->settings->primal_tol;
  iters = 0;
+ d.lit.assign( nh - 1 , 0 );
+ d.lcyc.assign( nh - 1 , 0 );
+ d.fr.assign( d.m , kNone );
+ d.sl.assign( d.m , 0 );
+ d.tau.clear();
+ d.voff.clear();
+ d.V.clear();
+ d.n0 = work->n;
+ d.nfixed = 0;
+ d.M0 = work->M;
+ d.u0 = work->u;
+
+ // the workspace back to the whole problem: the coordinates eliminated
+ // mapped back, u = Q [ y ; z ] by the reflections in reverse, M and u
+ // those of DAQP; the rows frozen here are mutable again, those
+ // eliminated marked active for the next solve
+ const auto thaw = [ & ]( int exitflag ) {
+  const bool reduced = ( work->M != d.M0 );
+  if( reduced ) {
+   work->M = d.M0;
+   work->u = d.u0;
+   work->n = d.n0;
+   for( int g = d.nfixed - 1 ; g >= 0 ; --g ) {
+    const c_float * v = d.V.data() + d.voff[ g ];
+    c_float * x = d.u0 + g;
+    const int len = d.n0 - g;
+    c_float dot = 0;
+    for( int l = 0 ; l < len ; ++l )
+     dot += v[ l ] * x[ l ];
+    dot *= d.tau[ g ];
+    for( int l = 0 ; l < len ; ++l )
+     x[ l ] -= dot * v[ l ];
+    }
+   }
+  for( int i = 0 ; i < d.m ; ++i )
+   switch( d.fr[ i ] ) {
+    case( kFrozen ):
+     DAQP_SET_MUTABLE( i );
+     DAQP_SET_ACTIVE( i );
+     break;
+    case( kImplied ):
+     DAQP_SET_MUTABLE( i );
+     break;
+    case( kSeed ):
+     DAQP_SET_ACTIVE( i );
+    }
+  if( reduced )  // the factorization is of the reduced rows
+   reset_daqp_workspace( work );
+  if( exitflag > 0 )
+   ldp2qp_solution( work );
+  work->state |= DAQP_UPDATE_d;  // the levels have moved d
+  return( exitflag );
+  };
 
  // the working set of the hard rows only
  int start = d.bp[ 0 ];
@@ -602,28 +713,38 @@ int HQPDAQPSolver::solve_levels( int & iters )
   }
 
  int exitflag = 0;
- int nfree = n;
- std::vector< int > ws , ord;
+ int nfree = work->n;
+ std::vector< int > ws , ord , cand;
  std::vector< c_float > lm;
  for( int h = 1 ; h < nh ; ++h ) {
   const int end = d.bp[ h ];
+  const int it0 = iters;
+  const int n = work->n;
   work->m = end;
 
   // the rows of the level, soft, those of the working set added; an empty
   // row keeps the mark of DAQP [see update_rows()]; an equality one is not
   // immutable, as DAQP makes it from its bounds, so that once its slack is
   // fixed it can leave the working set for a row of a lower level that it
-  // makes dependent, rather than the lower level being found infeasible
+  // makes dependent, rather than the lower level being found infeasible;
+  // with intOptFace, where the dependent rows are eliminated [see
+  // freeze()], it stays immutable, as DAQP would remove an equality row
+  // whose multiplier has the sign of the other side and add it back
   for( int j = start ; j < end ; ++j ) {
    if( d.zero[ j ] )
     continue;
    work->sense[ j ] &= ~( DAQP_IMMUTABLE | DAQP_AUTO_EQUALITY );
    DAQP_SET_SOFT( j );
+   if( f_opt_face && ( d.qp.blower[ j ] == d.qp.bupper[ j ] ) ) {
+    work->sense[ j ] |= DAQP_ACTIVE | DAQP_IMMUTABLE;
+    d.fr[ j ] = kFrozen;
+    }
    if( DAQP_IS_ACTIVE( j ) ) {
     daqp_add_constraint( work , j , DAQP_IS_LOWER( j ) ? -1.0 : 1.0 );
     if( work->sing_ind != DAQP_EMPTY_IND ) {  // dependent: left out
      DAQP_SET_INACTIVE( j );
      DAQP_SET_MUTABLE( j );
+     d.fr[ j ] = kNone;
      work->n_active--;
      work->sing_ind = DAQP_EMPTY_IND;
      if( work->reuse_ind > work->n_active )
@@ -639,12 +760,21 @@ int HQPDAQPSolver::solve_levels( int & iters )
   const int cycle_tol = work->settings->cycle_tol;
   for( int retry = 0 ; ( exitflag == DAQP_EXIT_CYCLE ) && ( retry < 2 ) ;
        ++retry ) {
+   ++d.lcyc[ h - 1 ];
    work->settings->cycle_tol = 10 * std::max( work->settings->cycle_tol ,
                                               1 );
    exitflag = daqp_ldp( work );
    iters += work->iterations;
    }
   work->settings->cycle_tol = cycle_tol;
+
+  // with intOptFace, the level without the regularization, whose
+  // multipliers are those of the face [see proximal()]
+  bool exact = false;
+  if( f_opt_face && ( exitflag >= 0 ) && ( h < nh - 1 ) &&
+      ( iters < work->settings->iter_limit ) )
+   exact = proximal( end , iters );
+  d.lit[ h - 1 ] = iters - it0;
   if( exitflag < 0 )
    break;
   if( iters >= work->settings->iter_limit ) {
@@ -653,14 +783,30 @@ int HQPDAQPSolver::solve_levels( int & iters )
    }
 
   // the slacks fixed: an inequality row at its violation, if any, an
-  // equality row at its value M_i u on both sides
+  // equality row at its value M_i u on both sides; with intOptFace, the
+  // rows of the face are gathered in cand: those of the level violated
+  // and those of the levels above with a nonzero multiplier (both after
+  // converged proximal iterations) and the equality rows of the level
+  const c_float ftol = f_face_tol * tol;
+  cand.clear();
   for( int i = 0 ; i < work->n_active ; ++i ) {
    const int id = work->WS[ i ];
-   if( ( id < start ) || ( d.qp.blower[ id ] == d.qp.bupper[ id ] ) )
+   if( d.qp.blower[ id ] == d.qp.bupper[ id ] )
     continue;
+   if( id < start ) {
+    if( f_opt_face && exact && ( d.fr[ id ] == kNone ) &&
+        ( ! DAQP_IS_IMMUTABLE( id ) ) &&
+        ( std::abs( work->lam_star[ i ] ) > ftol ) )
+     cand.push_back( id );
+    continue;
+    }
    const c_float sl = daqp_soft_slack( work , i );
-   if( sl > tol )
+   if( sl > tol ) {
     work->dupper[ id ] += sl;
+    d.sl[ id ] = sl;
+    }
+   if( f_opt_face && exact && ( sl > ftol ) )
+    cand.push_back( id );
    }
   for( int j = start ; j < end ; ++j )
    if( ( d.qp.blower[ j ] == d.qp.bupper[ j ] ) && ( ! d.zero[ j ] ) ) {
@@ -668,7 +814,10 @@ int HQPDAQPSolver::solve_levels( int & iters )
     c_float val = 0;
     for( int l = 0 ; l < n ; ++l )
      val += Mj[ l ] * work->u[ l ];
+    d.sl[ j ] = val - work->dupper[ j ];
     work->dupper[ j ] = work->dlower[ j ] = val;
+    if( f_opt_face )
+     cand.push_back( j );
     }
 
   for( int j = start ; j < end ; ++j )
@@ -677,22 +826,35 @@ int HQPDAQPSolver::solve_levels( int & iters )
   if( h == nh - 1 )
    break;
 
+  // the rows of the face as equalities, eliminated with the coordinates
+  // they fix; the working set keeps the other rows
+  if( f_opt_face ) {
+   freeze( cand );
+   if( work->n == 0 )  // no degree of freedom left
+    break;
+   }
+
   // the working set again, now all hard: first the rows of the levels
   // above, which are independent, then those of this level as long as
   // they are independent of them, a dependent one left out (and mutable)
   // rather than a row above, which may be needed by the next levels
-  ws.assign( work->WS , work->WS + work->n_active );
-  lm.assign( work->lam_star , work->lam_star + work->n_active );
+  ws.clear();
+  lm.clear();
+  for( int i = 0 ; i < work->n_active ; ++i )
+   if( d.fr[ work->WS[ i ] ] == kNone ) {
+    ws.push_back( work->WS[ i ] );
+    lm.push_back( work->lam_star[ i ] );
+    }
   ord.resize( ws.size() );
   for( std::size_t q = 0 ; q < ord.size() ; ++q )
    ord[ q ] = int( q );
   std::stable_partition( ord.begin() , ord.end() ,
                          [ & ]( int q ) { return( ws[ q ] < start ); } );
   reset_daqp_workspace( work );
-  nfree = n;
+  nfree = work->n;
   for( const int q : ord ) {
    const int id = ws[ q ];
-   if( work->n_active >= n ) {
+   if( work->n_active >= work->n ) {
     work->sense[ id ] &= ~( DAQP_ACTIVE + DAQP_IMMUTABLE );
     continue;
     }
@@ -711,12 +873,233 @@ int HQPDAQPSolver::solve_levels( int & iters )
   start = end;
   }
 
- if( exitflag > 0 )
-  ldp2qp_solution( work );
- work->state |= DAQP_UPDATE_d;  // the levels have moved d
- return( exitflag );
+ return( thaw( exitflag ) );
 
  }  // end( HQPDAQPSolver::solve_levels )
+
+/*--------------------------------------------------------------------------*/
+// the LDP of the current level, the rows up to end, solved again centered
+// at its solution, d <- d - M u and u <- 0, until a step is small, as the
+// proximal point method does: the limit is a solution of the level without
+// the regularization, and the multipliers of the last solve are those of
+// that level; at the end d and u are moved back; returns true if the steps
+// have converged, false if no row of the level is violated (the
+// multipliers then carry the regularization) or if they have not
+
+bool HQPDAQPSolver::proximal( int end , int & iters )
+{
+ auto & d = *f_daqp;
+ DAQPWorkspace * work = & d.work;
+ const int n = work->n;
+ const c_float tol = work->settings->primal_tol;
+ auto & c = d.center;
+ c.assign( n , 0 );
+
+ // d <- d - sg M v on the rows up to end
+ const auto shift = [ & ]( const c_float * v , c_float sg ) {
+  for( int j = 0 ; j < end ; ++j ) {
+   if( d.zero[ j ] )
+    continue;
+   const c_float * Mj = work->M + std::size_t( j ) * n;
+   c_float val = 0;
+   for( int l = 0 ; l < n ; ++l )
+    val += Mj[ l ] * v[ l ];
+   val *= sg;
+   work->dupper[ j ] -= val;
+   work->dlower[ j ] -= val;
+   }
+  work->reuse_ind = 0;  // the right-hand side of the working set changes
+  };
+
+ bool converged = false;
+ c_float cn = 0;
+ for( int it = 0 ; it < kMaxProx ; ++it ) {
+  bool violated = false;
+  for( int i = 0 ; i < work->n_active ; ++i )
+   if( DAQP_IS_SOFT( work->WS[ i ] ) &&
+       ( std::abs( daqp_soft_slack( work , i ) ) > tol ) ) {
+    violated = true;
+    break;
+    }
+  if( ! violated )
+   break;
+  shift( work->u , 1 );
+  c_float un = 0;
+  cn = 0;
+  for( int l = 0 ; l < n ; ++l ) {
+   un += work->u[ l ] * work->u[ l ];
+   c[ l ] += work->u[ l ];
+   cn += c[ l ] * c[ l ];
+   work->u[ l ] = 0;
+   }
+  if( ( it > 0 ) && ( un <= kProxStep * cn ) ) {
+   converged = true;
+   break;
+   }
+  const int flag = daqp_ldp( work );
+  iters += work->iterations;
+  if( ( flag < 0 ) || ( iters >= work->settings->iter_limit ) ) {
+   if( flag < 0 )
+    std::fill( work->u , work->u + n , 0 );
+   break;
+   }
+  }
+ if( cn > 0 ) {
+  shift( c.data() , -1 );
+  for( int l = 0 ; l < n ; ++l )
+   work->u[ l ] += c[ l ];
+  }
+ return( converged );
+
+ }  // end( HQPDAQPSolver::proximal )
+
+/*--------------------------------------------------------------------------*/
+// the rows of cand, on the face of the level just solved, frozen as
+// equalities at the side where they are active (their slack, if any,
+// already in the bound) and eliminated, as daqp_hiqp() of DAQP 0.12 does,
+// together with the immutable rows of DAQP in the working set (the hard
+// equality rows): each one taken by a Householder reflection that zeros it
+// but in one coordinate, applied to u and to the rows not eliminated,
+// those of the workspace being copied in d.Mh the first time; among those
+// of cand the row with the largest residual relative to its norm is taken
+// first (column pivoting), and a row whose residual is at most kDependent
+// of its norm is implied by those before; then the coordinates taken are
+// fixed at their values in u, which go to the bounds of the rows, and the
+// LDP is left in the others, ||u||^2 being ||y||^2 + ||z||^2; the rows
+// eliminated are immutable and out of the working set, where DAQP never
+// puts them
+
+void HQPDAQPSolver::freeze( const std::vector< int > & cand )
+{
+ auto & d = *f_daqp;
+ DAQPWorkspace * work = & d.work;
+ const int nc = work->n;
+ const int m = d.m;
+
+ // the rows to eliminate, out of the working set: the immutable ones of
+ // DAQP first, in their order, then those of cand
+ std::vector< int > el;
+ int nseed = 0;
+ for( int i = 0 ; i < work->n_active ; ++i ) {
+  const int id = work->WS[ i ];
+  if( ( d.fr[ id ] == kNone ) && DAQP_IS_IMMUTABLE( id ) ) {
+   d.fr[ id ] = kSeed;
+   el.push_back( id );
+   ++nseed;
+   }
+  }
+ for( const int id : cand ) {
+  if( DAQP_IS_ACTIVE( id ) && DAQP_IS_LOWER( id ) )
+   work->dupper[ id ] = work->dlower[ id ];
+  else
+   work->dlower[ id ] = work->dupper[ id ];
+  DAQP_SET_IMMUTABLE( id );
+  d.fr[ id ] = kFrozen;
+  el.push_back( id );
+  }
+ if( el.empty() )
+  return;
+ for( const int id : el )
+  DAQP_SET_INACTIVE( id );
+
+ if( work->M == d.M0 ) {  // the first elimination: the rows copied
+  d.Mh.assign( work->M , work->M + std::size_t( m ) * nc );
+  work->M = d.Mh.data();
+  d.gone.assign( m , 0 );
+  }
+ c_float * M = work->M;
+ const auto row = [ & ]( int r ) { return( M + std::size_t( r ) * nc ); };
+ const auto tail = [ & ]( const c_float * a , int p ) {
+  c_float s = 0;
+  for( int l = p ; l < nc ; ++l )
+   s += a[ l ] * a[ l ];
+  return( s );
+  };
+ const c_float dep = kDependent * kDependent;
+ std::vector< c_float > nrm( el.size() );
+ for( std::size_t q = 0 ; q < el.size() ; ++q )
+  nrm[ q ] = tail( row( el[ q ] ) , 0 );
+
+ int p = 0;
+ for( ; p < nc ; ++p ) {
+  // the next row: the first seed left, else the best one of cand
+  int best = -1;
+  c_float bval = 0;
+  for( std::size_t q = 0 ; q < el.size() ; ++q ) {
+   if( d.gone[ el[ q ] ] )
+    continue;
+   const c_float rel = nrm[ q ] > 0 ? tail( row( el[ q ] ) , p ) / nrm[ q ]
+                                    : 0;
+   if( int( q ) < nseed ) {
+    if( rel <= dep ) {  // implied
+     d.gone[ el[ q ] ] = 1;
+     continue;
+     }
+    best = int( q );
+    bval = rel;
+    break;
+    }
+   if( rel > bval ) {
+    bval = rel;
+    best = int( q );
+    }
+   }
+  if( ( best < 0 ) || ( bval <= dep ) )
+   break;
+  d.gone[ el[ best ] ] = 1;
+
+  // the reflection of coordinate nfixed + p, on [ p , nc )
+  const c_float * a = row( el[ best ] );
+  const int len = nc - p;
+  const c_float s = std::sqrt( tail( a , p ) );
+  d.voff.push_back( d.V.size() );
+  d.V.resize( d.V.size() + len );
+  c_float * v = d.V.data() + d.voff.back();
+  v[ 0 ] = a[ p ] > 0 ? a[ p ] + s : a[ p ] - s;
+  for( int l = p + 1 ; l < nc ; ++l )
+   v[ l - p ] = a[ l ];
+  const c_float t = 1 / ( s * ( s + std::abs( a[ p ] ) ) );
+  d.tau.push_back( t );
+  const auto reflect = [ & ]( c_float * x ) {
+   c_float dot = 0;
+   for( int l = 0 ; l < len ; ++l )
+    dot += v[ l ] * x[ l ];
+   dot *= t;
+   for( int l = 0 ; l < len ; ++l )
+    x[ l ] -= dot * v[ l ];
+   };
+  reflect( work->u + p );
+  for( int r = 0 ; r < m ; ++r )
+   if( ! d.gone[ r ] )
+    reflect( row( r ) + p );
+  }
+
+ // those of cand left are implied by the others
+ for( std::size_t q = nseed ; q < el.size() ; ++q )
+  if( ! d.gone[ el[ q ] ] ) {
+   d.gone[ el[ q ] ] = 1;
+   d.fr[ el[ q ] ] = kImplied;
+   }
+ if( p == 0 )
+  return;
+
+ // the coordinates [ 0 , p ) fixed at u, the bounds moved by their part of
+ // each row, the rows on the others
+ const int nz = nc - p;
+ for( int r = 0 ; r < m ; ++r ) {
+  c_float * a = row( r );
+  c_float sh = 0;
+  for( int l = 0 ; l < p ; ++l )
+   sh += a[ l ] * work->u[ l ];
+  work->dupper[ r ] -= sh;
+  work->dlower[ r ] -= sh;
+  std::memmove( M + std::size_t( r ) * nz , a + p , nz * sizeof( c_float ) );
+  }
+ work->u += p;
+ work->n = nz;
+ d.nfixed += p;
+
+ }  // end( HQPDAQPSolver::freeze )
 
 /*--------------------------------------------------------------------------*/
 // DAQP takes its tolerance on the rows normalized in the metric of the

@@ -126,6 +126,64 @@ namespace SMSpp_di_unipi_it
  * keeps the equality rows of the hard rows and of the levels solved as
  * equalities in the working set.
  *
+ * With intOptFace == 1 each level but the last is moreover reduced to its
+ * optimal face before the next one. Let \f$ \hat{y}^q \f$ be an optimal
+ * multiplier of level \f$ q \f$ without the regularization, i.e., its
+ * slacks on the rows of the level (the multiplier of a row of the level
+ * is its slack) and the multipliers of the hard rows and of the rows of
+ * the levels above; since \f$ x \f$ is not in the objective of the level,
+ * \f$ G^\top \hat{y}^q = 0 \f$ and \f$ \sum_i \hat{y}^q_i ( g_i x - r_i
+ * ) = 0 \f$ for every \f$ x \f$, with \f$ g_i x \leq r_i \f$ the rows,
+ * so that every row in the support of \f$ \hat{y}^q \f$ holds as an
+ * equality on the whole set of the solutions of the level (complementarity
+ * with every optimal \f$ x \f$ [see
+ *
+ *   O.L. Mangasarian, "A simple characterization of solution sets of
+ *   convex programs", Operations Research Letters 7(1):21-26, 1988]),
+ *
+ * and that these rows are linearly dependent; left as inequalities, they
+ * make the working set of the next levels degenerate, and their
+ * multipliers unbounded along \f$ \hat{y}^q \f$, on which DAQP may cycle.
+ * Hence the level is first solved again centered at its solution until
+ * the steps are small (proximal point iterations, at most 20, until the
+ * squared step is below \f$ 10^{-12} \f$ times the squared norm of the
+ * center), whose limit solves it without the regularization and whose
+ * multipliers are \f$ \hat{y}^q \f$; then the rows of the working set
+ * that are equalities, the rows of the level whose slack, and the rows
+ * above whose multiplier, exceeds dblFaceTol times the primal tolerance of
+ * DAQP become equalities at the side where they are active, and they are
+ * eliminated together with the coordinates they fix: with \f$ u = R x \f$
+ * the variables of the dual of DAQP, each of them is taken by a Householder
+ * reflection \f$ Q \f$ that zeros it but in one coordinate, applied to
+ * \f$ u \f$ and to all the rows, \f$ u = Q [ y ; z ] \f$ with \f$ y \f$
+ * fixed by the frozen rows, and the next levels are solved in \f$ z \f$
+ * alone, since \f$ \| u \|^2 = \| y \|^2 + \| z \|^2 \f$. The rows are
+ * taken in the order of a rank-revealing QR, by Householder reflections
+ * with column pivoting [see
+ *
+ *   P. Businger, G.H. Golub, "Linear least squares solutions by Householder
+ *   transformations", Numerische Mathematik 7:269-276, 1965],
+ *
+ * the hard equality rows first, and a row whose residual is at most \f$
+ * 10^{-10} \f$ of its norm is implied by those before it and left out, so
+ * that the working set of the next levels has no dependent rows. This is
+ * what the hierarchical mode of DAQP [see
+ *
+ *   D. Arnstrom, G. Garofalo, "Prioritized constraints in
+ *   optimization-based control", arXiv 2512.18458, 2025]
+ *
+ * does since its release 0.12, which is not required here: only the
+ * primitives of DAQP that the HQPDAQPSolver uses anyway are, the rows
+ * reduced being a copy of those of the workspace, which is given back at
+ * the end of compute() with \f$ u \f$ mapped back by the reflections. The
+ * fixed slacks are then those of each level without the regularization,
+ * which differ by \f$ O( \varepsilon ) \f$ from those of \f$ ( L_p ) \f$
+ * with \f$ \varepsilon > 0 \f$; with \f$ \varepsilon = 0 \f$ (dblZeroReg)
+ * they are the exact ones. Also, the equality rows of a level are
+ * immutable in the working set while the level is solved, as DAQP would
+ * otherwise remove one whose multiplier has the sign of the other side and
+ * add it back. The rows frozen in a compute() are mutable again at its end.
+ *
  * compute() throws std::invalid_argument if the Block is not an HQPBlock
  * (e.g., an HQPDistBlock), if it has nonlinear hard rows or rows in its
  * group "link", if intProxCenter == 1, since the regularization of DAQP has
@@ -146,6 +204,7 @@ class HQPDAQPSolver : public HQPSolver
  /// public enum for the int parameters of HQPDAQPSolver
  enum int_par_type_HQPDS {
   intWarmStart = intLastHQPSPar ,  ///< start from the previous working set
+  intOptFace ,                     ///< the optimal face of each level
   intLastHQPDSPar  ///< first allowed int parameter for derived classes
   };
 
@@ -153,6 +212,7 @@ class HQPDAQPSolver : public HQPSolver
  enum dbl_par_type_HQPDS {
   dblDualTol = dblLastHQPSPar ,  ///< the dual tolerance of DAQP
   dblZeroReg ,                   ///< the regularization if eps is 0
+  dblFaceTol ,                   ///< nonzero slacks and multipliers
   dblLastHQPDSPar  ///< first allowed double parameter for derived classes
   };
 
@@ -181,8 +241,15 @@ class HQPDAQPSolver : public HQPSolver
   *   from the rows of that level in the working set at the end of the
   *   previous one [see the general notes]; 0, from no working set;
   *
+  * - intOptFace [0]: 1, each level but the last is reduced to its optimal
+  *   face before the next one, the rows in the support of its multipliers
+  *   frozen as equalities and the dependent ones eliminated [see the
+  *   general notes]; 0, the rows of the levels solved stay as they are,
+  *   with their slacks fixed;
+  *
   * - intMaxIter [10000]: the maximum number of iterations of DAQP over all
-  *   the levels in a compute(), after which it stops with kStopIter. */
+  *   the levels in a compute(), the proximal ones of intOptFace included,
+  *   after which it stops with kStopIter. */
 
  void set_par( idx_type par , int value ) override;
 
@@ -201,7 +268,12 @@ class HQPDAQPSolver : public HQPSolver
   *
   * - dblZeroReg [1e-8]: the weight of the regularization, in place of
   *   \f$ \varepsilon \f$, if \f$ \varepsilon = 0 \f$ [see the general
-  *   notes]. */
+  *   notes];
+  *
+  * - dblFaceTol [10]: with intOptFace == 1, a slack of a row of a level or
+  *   a multiplier of a row above it larger than dblFaceTol times the
+  *   primal tolerance of DAQP [see primal_tol()] is nonzero, and the row
+  *   is frozen as an equality (10 as in DAQP 0.12). */
 
  void set_par( idx_type par , double value ) override;
 
@@ -294,6 +366,8 @@ class HQPDAQPSolver : public HQPSolver
  [[nodiscard]] int get_dflt_int_par( idx_type par ) const override {
   if( par == intWarmStart )
    return( 1 );
+  if( par == intOptFace )
+   return( 0 );
   if( par == intMaxIter )
    return( 10000 );
   return( HQPSolver::get_dflt_int_par( par ) );
@@ -308,6 +382,8 @@ class HQPDAQPSolver : public HQPSolver
    return( 1e-12 );
   if( par == dblZeroReg )
    return( 1e-8 );
+  if( par == dblFaceTol )
+   return( 10 );
   return( HQPSolver::get_dflt_dbl_par( par ) );
   }
 
@@ -318,6 +394,8 @@ class HQPDAQPSolver : public HQPSolver
  [[nodiscard]] int get_int_par( idx_type par ) const override {
   if( par == intWarmStart )
    return( f_warm_start );
+  if( par == intOptFace )
+   return( f_opt_face );
   if( par == intMaxIter )
    return( f_max_iter );
   return( HQPSolver::get_int_par( par ) );
@@ -332,6 +410,8 @@ class HQPDAQPSolver : public HQPSolver
    return( f_dual_tol );
   if( par == dblZeroReg )
    return( f_zero_reg );
+  if( par == dblFaceTol )
+   return( f_face_tol );
   return( HQPSolver::get_dbl_par( par ) );
   }
 
@@ -343,6 +423,8 @@ class HQPDAQPSolver : public HQPSolver
   const override {
   if( name == "intWarmStart" )
    return( intWarmStart );
+  if( name == "intOptFace" )
+   return( intOptFace );
   return( HQPSolver::int_par_str2idx( name ) );
   }
 
@@ -354,6 +436,8 @@ class HQPDAQPSolver : public HQPSolver
    return( dblDualTol );
   if( name == "dblZeroReg" )
    return( dblZeroReg );
+  if( name == "dblFaceTol" )
+   return( dblFaceTol );
   return( HQPSolver::dbl_par_str2idx( name ) );
   }
 
@@ -363,9 +447,9 @@ class HQPDAQPSolver : public HQPSolver
 
  [[nodiscard]] const std::string & int_par_idx2str( idx_type idx )
   const override {
-  static const std::string par = "intWarmStart";
-  if( idx == intWarmStart )
-   return( par );
+  static const std::string pars[] = { "intWarmStart" , "intOptFace" };
+  if( ( idx >= intWarmStart ) && ( idx < intLastHQPDSPar ) )
+   return( pars[ idx - intWarmStart ] );
   return( HQPSolver::int_par_idx2str( idx ) );
   }
 
@@ -373,7 +457,8 @@ class HQPDAQPSolver : public HQPSolver
 
  [[nodiscard]] const std::string & dbl_par_idx2str( idx_type idx )
   const override {
-  static const std::string pars[] = { "dblDualTol" , "dblZeroReg" };
+  static const std::string pars[] = { "dblDualTol" , "dblZeroReg" ,
+                                      "dblFaceTol" };
   if( ( idx >= dblDualTol ) && ( idx < dblLastHQPDSPar ) )
    return( pars[ idx - dblDualTol ] );
   return( HQPSolver::dbl_par_idx2str( idx ) );
@@ -409,6 +494,24 @@ class HQPDAQPSolver : public HQPSolver
  int solve_levels( int & iters );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the level of the rows up to end without the regularization
+ /** Solves the LDP of the current level, whose rows end at \p end, again
+  * centered at its solution until the steps are small (proximal point
+  * iterations), adding their iterations to \p iters; returns true if they
+  * have converged, i.e., if the multipliers in the workspace are those of
+  * the level without the regularization [see intOptFace]. */
+
+ bool proximal( int end , int & iters );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// freezes the rows \p cand as equalities, eliminating the dependent ones
+ /** Makes each row of \p cand an immutable equality at the side where it is
+  * active and eliminates those that are implied by the rows frozen so far
+  * by a rank-revealing QR [see intOptFace]. */
+
+ void freeze( const std::vector< int > & cand );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// the primal tolerance of DAQP that gives dblFAccSol on the rows
 
  [[nodiscard]] double primal_tol( void ) const;
@@ -423,10 +526,12 @@ class HQPDAQPSolver : public HQPSolver
  std::unique_ptr< DAQPData > f_daqp;  ///< the workspace of DAQP, if any
 
  int f_warm_start = 1;        ///< intWarmStart
+ int f_opt_face = 0;          ///< intOptFace
  int f_max_iter = 10000;      ///< intMaxIter
  double f_primal_tol = 1e-6;  ///< dblFAccSol
  double f_dual_tol = 1e-12;   ///< dblDualTol
  double f_zero_reg = 1e-8;    ///< dblZeroReg
+ double f_face_tol = 10;      ///< dblFaceTol
 
  bool f_rows_mod = true;      ///< some row may have changed
  bool f_rebuild = true;       ///< the workspace is to be set up anew
