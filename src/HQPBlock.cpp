@@ -1893,12 +1893,14 @@ void HQPBlock::reset_levels( bool relax_lower , ModParam issueMod )
   return;
 
  f_relax_lower = relax_lower;
+ issueMod = open_level_channel( issueMod );
  for( Index q = 0 ; q < P ; ++q ) {
   const bool first = ( q == 0 );
   set_level_state( q , ( first || ! relax_lower ) ? kFree : kOff , 0 ,
                    issueMod );
   set_level_in_objective( q , first || relax_lower , issueMod );
   }
+ close_level_channel( issueMod );
  f_level = 0;
 
  }  // end( HQPBlock::reset_levels )
@@ -1920,10 +1922,12 @@ void HQPBlock::next_level( double tol , ModParam issueMod , double rel )
   throw( std::invalid_argument( "HQPBlock::next_level: negative relative "
                                 "tolerance" ) );
 
+ issueMod = open_level_channel( issueMod );
  set_level_state( f_level , kFixed , tol , issueMod , rel );
  ++f_level;
  set_level_state( f_level , kFree , 0 , issueMod );
  set_level_in_objective( f_level , true , issueMod );
+ close_level_channel( issueMod );
 
  }  // end( HQPBlock::next_level )
 
@@ -1941,10 +1945,12 @@ bool HQPBlock::skip_level( double tol , ModParam issueMod )
   throw( std::invalid_argument( "HQPBlock::skip_level: negative "
                                 "tolerance" ) );
 
+ issueMod = open_level_channel( issueMod );
  set_level_state( f_level , kFixed , tol , issueMod , 0 , true );
  ++f_level;
  set_level_state( f_level , kFree , 0 , issueMod );
  set_level_in_objective( f_level , true , issueMod );
+ close_level_channel( issueMod );
  return( true );
 
  }  // end( HQPBlock::skip_level )
@@ -2759,6 +2765,24 @@ void HQPBlock::update_rows( bool eq , const SparseMatrix & M ,
     row.set_rhs( wg * rhs[ h ] , issueMod );
   }
  }  // end( HQPBlock::update_rows )
+
+/*--------------------------------------------------------------------------*/
+
+ModParam HQPBlock::open_level_channel( ModParam issueMod )
+{
+ if( ( par2mod( issueMod ) == eNoMod ) || ( ! anyone_there() ) )
+  return( issueMod );
+ return( make_par( par2mod( issueMod ) ,
+                   open_channel( par2chnl( issueMod ) ) ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void HQPBlock::close_level_channel( ModParam issueMod )
+{
+ if( ( par2mod( issueMod ) != eNoMod ) && anyone_there() )
+  close_channel( par2chnl( issueMod ) );
+ }
 
 /*--------------------------------------------------------------------------*/
 

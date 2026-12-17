@@ -1879,6 +1879,22 @@ class HQPBlock : public HQPLevelBlock
                        bool zero = false );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// opens the channel of a change of level, if Modification are issued
+ /** Opens a channel nested in that of \p issueMod and returns \p issueMod
+  * on it, so that all the Modification of a change of level (those of the
+  * slacks, of the rows and of the Objective) reach a Solver as one
+  * GroupModification, which it can process at once (e.g., all the bounds
+  * of the slacks in one call of a MILPSolver); returns \p issueMod if no
+  * Modification is issued. */
+
+ ModParam open_level_channel( ModParam issueMod );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// closes the channel opened by open_level_channel()
+
+ void close_level_channel( ModParam issueMod );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// puts the slacks of level p in the Objective (if in) or out of it
  /** Gives the slacks of level p the quadratic coefficient 1 / 2 in the
   * Objective if \p in, 0 otherwise, by Modification according to \p
