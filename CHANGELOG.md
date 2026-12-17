@@ -140,6 +140,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the cut of Kelley or of Veinott of a quadratic hard row has the
+  right-hand side of its linearization with every compiler: the gradient
+  that the value of the row writes was read in the same expression, before
+  it was written where the compiler evaluates from the right (e.g., MSVC);
+  the unit test prints what differs when `HQPDAQPSolver` after changes
+  of the data and a new one on the changed data disagree
+
 - `tools/trots2nc4.py` reads a sparse matrix of zeros, which MATLAB stores
   without its data, weights 1 the maximum of a structure that gets no
   dose, and takes 0 as the sufficient value of a minimized gEUD that has
