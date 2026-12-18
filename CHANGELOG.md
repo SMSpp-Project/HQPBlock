@@ -127,6 +127,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the two, and a row whose right-hand side is `+ infinity` is never
   violated
 
+- the Doxygen of `HQPStageSolver` gives the sources of its method, the
+  primal active-set method for convex QPs (Nocedal and Wright) and the
+  Riccati recursion of a cost-to-go and of a constraint-to-go (Laine and
+  Tomlin, Rao et al.), and says that the inequality tasks as least-squares
+  terms with the exact search along the step are our construction; that of
+  `intRelaxLower` of `HQPSolver` says why 1 is the default
+
 - a level of `HQPSolver` that its inner Solver ends with `kOK` while a row
   of the `HQPBlock` imposed by separation is violated (the loop of solves
   stopped by its cap on the passes) ends with `kStopIter` rather than `kOK`
@@ -143,6 +150,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compiler [see `SMSppModule.cmake` of SMS++]; CMake 3.24 or later is needed
 
 ### Fixed
+
+- `HQPDAQPSolver` fixes the slack of an equality row of a level solved up
+  to the primal tolerance of DAQP on either side rather than at its value
+  itself, at which, when the rows of the levels solved put x on the
+  boundary of a hard row, DAQP could find the next level infeasible by
+  rounding: so it did, with its arithmetic contracted into fused
+  multiply-adds by clang on arm64, on the hard rows of the unit test
+
+- the cut of Kelley or of Veinott of a quadratic hard row has the
+  right-hand side of its linearization with every compiler: the gradient
+  that the value of the row writes was read in the same expression, before
+  it was written where the compiler evaluates from the right (e.g., MSVC);
+  the unit test prints what differs when `HQPDAQPSolver` after changes
+  of the data and a new one on the changed data disagree
 
 - `tools/trots2nc4.py` reads a sparse matrix of zeros, which MATLAB stores
   without its data, weights 1 the maximum of a structure that gets no

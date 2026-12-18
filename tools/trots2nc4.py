@@ -256,7 +256,9 @@ def main():
                              f'--weighted)')
         if (e['quad'] or e['conic']) and not e['max']:
             raise ValueError(f'{a.mat}: "{name}" is {kind} maximised or '
-                             f'bounded from below, which is not convex')
+                             f'bounded from below, which is not of the '
+                             f'forms of the cuts (and, but for a gEUD '
+                             f'with a <= 1, not convex)')
         if e['conic']:
             par = get('Parameters')
             e['par'] = [] if par is None else [float(v) for v in par]

@@ -2867,9 +2867,11 @@ bool HQPBlock::row_cut( hard_row_kind k , Index i , const Vec_double & xf ,
     rhs = u - S - lx + dot( g , xf );
     }
    }
-  else
-   rhs = u - quad_value( f_hard.Q[ i ] , f_hard.Cq , i , xf , & g ) +
-         dot( g , xf );
+  else {
+   // g is written by quad_value() before dot() reads it
+   const double q = quad_value( f_hard.Q[ i ] , f_hard.Cq , i , xf , & g );
+   rhs = u - q + dot( g , xf );
+   }
 
  return( scale_cut( g , rhs , v_x , cf , scale ) );
 
