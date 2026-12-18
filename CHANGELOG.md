@@ -53,6 +53,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   updates the residuals of the tasks of the level and the slacks of the
   hard rows along the steps, computing them anew every `k` steps and where
   the multipliers are read; `get_num_refresh()` counts them
+- `intWarmRepair` of `HQPStageSolver`, 0 by default: with `k > 0`, if the
+  solution of the subproblem of the previous working set violates some
+  rows, these enter it and the subproblem is solved again, up to `k`
+  times, rather than the warm start being rejected (with `intWarmStart` 2,
+  the attempt by index only); `warm_repaired()` says how many times, e.g.,
+  a step of the radial Model Predictive Control with the horizon 10 takes
+  11 iterations rather than 56
 - `intWarmStart` 2 of `HQPStageSolver`: a `compute()` first tries the
   working set and the violated tasks of the previous one shifted by one
   stage, as in the next step of a Model Predictive Control, then by index;

@@ -622,6 +622,12 @@ void HQPStageSolver::set_par( idx_type par , int value )
 				  "intResUpdate" ) );
    f_res_update = value;
    break;
+  case( intWarmRepair ):
+   if( value < 0 )
+    throw( std::invalid_argument( "HQPStageSolver::set_par: negative "
+				  "intWarmRepair" ) );
+   f_warm_repair = value;
+   break;
   case( intIncremental ):
   case( intRankQR ):
    if( ( value < 0 ) || ( value > 1 ) )
@@ -1198,6 +1204,7 @@ int HQPStageSolver::compute( bool changedvars )
  f_has_sol = false;
  f_warm = false;
  f_shifted = false;
+ f_repaired = 0;
  f_n_refresh = 0;
  f_iter = 0;
  f_incons = 0;
@@ -1431,12 +1438,27 @@ int HQPStageSolver::compute( bool changedvars )
      vtry[ task_of[ i ] ] = 1;
    f_incons = 0;
    solve_eqp( wtry , vtry , zbar );
+   // the attempt by index, the last one, is repaired: the rows that the
+   // solution violates enter the working set, and the subproblem is solved
+   // again, up to f_warm_repair times
+   int rounds = 0;
+   for( int r = sh ? 0 : f_warm_repair ; ( r > 0 ) &&
+	  ( f_incons <= incons_tol ) && infeasible( zbar , wtry ) ; --r ) {
+    for( Index t = 0 ; t < v_hard.size() ; ++t )
+     if( ( ! v_hard[ t ].eq ) && ( ! wtry[ t ] ) &&
+	 ( slack( t , zbar ) < -tol_of( t ) ) )
+      wtry[ t ] = 1;
+    f_incons = 0;
+    solve_eqp( wtry , vtry , zbar );
+    ++rounds;
+    }
    incw = std::max( incw , f_incons );
    if( ( f_incons <= incons_tol ) && ( ! infeasible( zbar , wtry ) ) ) {
     z = zbar;
     work = std::move( wtry );
     f_warm = true;
     f_shifted = sh;
+    f_repaired = rounds;
     start_violated = false;
     reuse = ( violated_tasks( z ) == vtry );
     break;
@@ -1749,7 +1771,10 @@ int HQPStageSolver::compute( bool changedvars )
  if( f_log && f_verb )
   *f_log << "HQPStageSolver: level " << f_p << " status " << f_status
 	 << " iterations " << f_iter
-	 << ( f_warm ? ( f_shifted ? " (warm, shifted)" : " (warm)" ) : "" )
+	 << ( f_warm ? ( f_shifted ? " (warm, shifted)" :
+			 f_repaired ? " (warm, repaired " +
+					std::to_string( f_repaired ) + ")" :
+			 " (warm)" ) : "" )
 	 << ( upd ? " refreshes " + std::to_string( f_n_refresh ) : "" )
 	 << " stages " << f_steps << " QR " << f_n_qr << " SVD " << f_n_svd
 	 << " |W| " << v_W.size() << " |V| " << v_V.size() << " inconsistency "
