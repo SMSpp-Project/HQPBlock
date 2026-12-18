@@ -155,6 +155,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only bounds it (e.g., a `LagrangianDualSolver`, whose levels were then
   not scaled)
 
+- the warm start of `HQPStageSolver` solves the subproblem of the previous
+  working set and of the equality rows alone, rather than with the rows
+  active at the starting point too, which are those of a point that is left
+  and with the others may meet at no point: the warm start was then always
+  rejected, e.g., a step of a Model Predictive Control of 8 robots solved
+  again from its own working set took 693 iterations at level 4 instead
+  of 1
+
 ## [0.2.0] - 2026-11-16
 
 ### Added

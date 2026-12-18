@@ -155,12 +155,17 @@ namespace SMSpp_di_unipi_it
  *
  * The working set and \f$ \mathcal{V} \f$ of the last compute() are kept:
  * with intWarmStart == 1 the next compute() first solves the subproblem with
- * the rows active at its starting point and those of the previous working
- * set (by their index in the HQPBlock) and with the previous \f$ \mathcal{V}
+ * the equality rows and those of the previous working set \f$ \mathcal{W}'
+ * \f$ (by their index in the HQPBlock) and with the previous \f$ \mathcal{V}
  * \f$, and starts from its solution if it satisfies all the rows, from its
  * starting point otherwise; e.g., the same level in the next step of a
- * Model Predictive Control. With intWarmStart == 2 it first tries them
- * shifted by one stage, since stage \f$ k \f$ of a step of a Model
+ * Model Predictive Control. The rows active at the starting point are not
+ * in this subproblem: they are active at a point that is left, and with
+ * those of \f$ \mathcal{W}' \f$ they may meet at no point (the subproblem
+ * is then inconsistent), while the method only needs a feasible point at
+ * which the rows of its working set are active, as those of \f$
+ * \mathcal{W}' \f$ are at the solution. With intWarmStart == 2 it first
+ * tries them shifted by one stage, since stage \f$ k \f$ of a step of a Model
  * Predictive Control is stage \f$ k + 1 \f$ of the previous one: the \f$ \pi
  * \f$-th inequality row of level \f$ q \f$ of stage \f$ k \f$ takes the state
  * of the \f$ \pi \f$-th one of stage \f$ k + 1 \f$ if the two stages have as

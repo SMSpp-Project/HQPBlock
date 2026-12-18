@@ -151,11 +151,12 @@
  *
  * - with instance files as arguments, only HQPStageSolver on each of them,
  *   against the solution of each level that it carries, also with the
- *   residuals updated along the steps (intResUpdate 50), and on each pair
- *   of consecutive steps of the same run (the second one reached by
- *   Modification of the HQPBlock of the first one), with the warm start by
- *   index, shifted by one stage, and with the residuals updated, whose
- *   iterations are printed.
+ *   residuals updated along the steps (intResUpdate 50), then solved again,
+ *   each level starting from its own working set (at most 2 iterations
+ *   per level), and on each pair of consecutive steps of the same run (the
+ *   second one reached by Modification of the HQPBlock of the first one),
+ *   with the warm start by index, shifted by one stage, and with the
+ *   residuals updated, whose iterations are printed.
  *
  * The HQPSolver with the inner Solvers of other modules is tested by the
  * suite HQPBlock of the system tests of SMS++.
@@ -2972,6 +2973,19 @@ static void test_file( const std::string & file )
   for( Index p = 0 ; p < P ; ++p )
    std::cout << " " << val[ p ] << " (" << ref[ p ] << ")";
   std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+  // solved again, each level starts from its own working set, which gives
+  // its solution at once
+  const int e1 = errors;
+  const auto again = cs.run();
+  CHECK( cs.status == Solver::kOK );
+  CHECK( values_are( again , ref , 1e-5 ) );
+  for( Index p = 0 ; p < P ; ++p )
+   CHECK( cs.solver( p )->warm_started() );
+  CHECK( cs.iter <= long( 2 * P ) );
+  std::cout << " " << nm << ( res ? ", residuals updated" : "" )
+	    << ", solved again: " << cs.iter << " iterations"
+	    << ( errors == e1 ? " -> OK" : " -> KO" ) << std::endl;
   }
  delete block;
  }
