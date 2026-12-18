@@ -121,9 +121,6 @@ target_sources(${modName} PRIVATE
         src/HQPDistBlock.cpp
         src/HQPSolver.cpp
         src/HQPStageSolver.cpp)
-if (HQPBlock_USE_DAQP)
-    target_sources(${modName} PRIVATE src/HQPDAQPSolver.cpp)
-endif ()
 
 # When using target_include_directories(), PUBLIC means that any targets
 # that link to this target also need that include directory.
@@ -147,13 +144,21 @@ target_include_directories(
 # library, INTERFACE means they will be linked only to the targets that depend
 # on this library.
 target_link_libraries(${modName} PUBLIC ${modNamespace}::SMS++)
-if (HQPBlock_USE_DAQP)
-    target_link_libraries(${modName} PRIVATE DAQP::DAQP)
-endif ()
 
 # This alias is defined so that executables in this same project can use
 # the library with this notation.
 add_library(${modNamespace}::${modName} ALIAS ${modName})
+
+# ----- Backends ------------------------------------------------------------ #
+# HQPDAQPSolver, which wraps DAQP, is a plugin of its own with the shared
+# libraries, which a program loads when it asks the factory for it, and is
+# in the library with the static ones [see smspp_backend() in
+# SMSppModule.cmake of SMS++].
+if (HQPBlock_USE_DAQP)
+    smspp_backend(${modName} HQPDAQPSolver _bk)
+    target_sources(${_bk} PRIVATE src/HQPDAQPSolver.cpp)
+    target_link_libraries(${_bk} PRIVATE DAQP::DAQP)
+endif ()
 
 # ----- C++20 module -------------------------------------------------------- #
 # The module smspp.hqpblock (src/HQPBlock.cppm) exports the names of
@@ -202,7 +207,7 @@ if (SMSpp_BUILD_MODULE)
     unset(_def)
     target_link_libraries(${modName}_module PUBLIC $<LINK_ONLY:${modName}>
             ${modNamespace}::SMS++_module)
-    # the interface takes HQPDAQPSolver only if it is in the library [see
+    # the interface takes HQPDAQPSolver only if it is built [see
     # the #if in src/HQPBlock.cppm]
     if (HQPBlock_USE_DAQP)
         target_compile_definitions(${modName}_module PRIVATE

@@ -21,7 +21,9 @@
 #           $(HQPBkINC)  = the -I$( source directory )                       #
 #                                                                            #
 #   HQPDAQPSolver is built only if DAQP, with the weights of its soft        #
-#   constraints, is installed in $(DAQP_ROOT) [see extlib/makefile-libDAQP]. #
+#   constraints, is installed in $(DAQP_ROOT) [see extlib/makefile-libDAQP], #
+#   and where the library of the module is made it is a plugin of its own    #
+#   [see makefile-shared of SMS++].                                          #
 #                                                                            #
 #                             Antonio Frangioni                              #
 #                         Dipartimento di Informatica                        #
@@ -46,8 +48,14 @@ HQPBkDAQP := $(wildcard $(subst $\",,$(DAQP_ROOT))/include/daqp/api.h)
 ifneq ($(HQPBkDAQP),)
     HQPBkDAQP := $(shell grep -l daqp_set_soft_weights "$(HQPBkDAQP)")
 endif
+
+# HQPDAQPSolver is in $(HQPBkOBJ), with DAQP in $(HQPBkPLGLIB), and where
+# the library of the module is made it goes in a plugin of its own instead
+# [see SMSppSOplugin in makefile-shared of SMS++]
+HQPBkPLGLIB =
 ifneq ($(HQPBkDAQP),)
-    HQPBkOBJ += $(HQPBkSDR)/obj/HQPDAQPSolver.o
+    $(eval $(call SMSppSOplugin,HQPBk,$(HQPBkSDR),HQPDAQPSolver, \
+	$(HQPBkSDR)/obj/HQPDAQPSolver.o,$(libDAQPLIB)))
     HQPBkH += $(HQPBkSDR)/include/HQPDAQPSolver.h
 endif
 
