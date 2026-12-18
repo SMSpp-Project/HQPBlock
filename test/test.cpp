@@ -159,6 +159,15 @@
  *   values of the levels and x of a second compute() are those of a new
  *   HQPDAQPSolver on a new HQPBlock with the changed data;
  *
+ * - HQPDAQPSolver eliminating the equality rows (intEqReduction,
+ *   daqp-eqred.txt) against one that does not (daqp.txt), also with
+ *   equality rows dependent among them and on the hard ones, and after a
+ *   change of their right-hand sides;
+ *
+ * - HQPSolver merging the levels zero at the previous compute() into the
+ *   next one (intMergeZero, merge-zero.txt) on the integrator, also when a
+ *   merged level is no longer zero and the cascade is solved anew;
+ *
  * - with instance files as arguments, only HQPStageSolver on each of them,
  *   against the solution of each level that it carries, also with the
  *   residuals updated along the steps (intResUpdate 50), and on each pair
@@ -4354,34 +4363,39 @@ static void test_level_scale( void )
  }
 
 /*--------------------------------------------------------------------------*/
-// the HQPDAQPSolver of daqp.txt attached to block (nullptr if none)
+// the HQPSolver of the BlockSolverConfig in file (by default the
+// HQPDAQPSolver of daqp.txt) attached to block (nullptr if none)
 
-static HQPSolver * attach_daqp( HQPBlock & block )
+static HQPSolver * attach_daqp( HQPBlock & block ,
+                                const char * file = "daqp.txt" )
 {
- auto c = Configuration::deserialize( "daqp.txt" );
+ auto c = Configuration::deserialize( file );
  auto bsc = dynamic_cast< BlockSolverConfig * >( c );
  CHECK( bsc );
  if( bsc )
   bsc->apply( & block );
  delete c;
  for( auto x : block.get_registered_solvers() )
-  if( x->classname() == "HQPDAQPSolver" )
-   return( dynamic_cast< HQPSolver * >( x ) );
+  if( auto s = dynamic_cast< HQPSolver * >( x ) )
+   return( s );
  return( nullptr );
  }
 
 /*--------------------------------------------------------------------------*/
-// true if s, after a compute(), has the values of the levels and the x of
-// a new HQPDAQPSolver on a new HQPBlock out of D (generated with stcc);
-// if not, what differs is printed
+// true if s, after a compute(), has the values of the levels, up to vtol
+// relative, and the x of a new Solver of file (by default the
+// HQPDAQPSolver of daqp.txt) on a new HQPBlock out of D (generated with
+// stcc); if not, what differs is printed
 
 static bool daqp_agrees( HQPSolver * s , const Data & D ,
-                         Configuration * stcc = nullptr )
+                         Configuration * stcc = nullptr ,
+                         const char * file = "daqp.txt" ,
+                         double vtol = 1e-8 )
 {
  HQPBlock block;
  load( block , D );
  generate( block , stcc );
- auto f = attach_daqp( block );
+ auto f = attach_daqp( block , file );
  if( ! f )
   return( false );
  const int sf = f->compute();
@@ -4391,7 +4405,7 @@ static bool daqp_agrees( HQPSolver * s , const Data & D ,
  for( Index p = 0 ; ok && ( p < f->get_num_solved_levels() ) ; ++p ) {
   const double v = f->get_level_value( p );
   ok = std::abs( s->get_level_value( p ) - v ) <=
-       1e-8 * std::max( 1.0 , std::abs( v ) );
+       vtol * std::max( 1.0 , std::abs( v ) );
   }
  double dx = 0;
  if( ok ) {
@@ -4483,6 +4497,91 @@ static void test_daqp( void )
   delete stcc;
   }
 
+ std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
+// HQPDAQPSolver with intEqReduction (daqp-eqred.txt) against one without
+// (daqp.txt) on the same data: the edge hierarchy, the small one with the
+// hard rows, the integrator, and the hard rows with a level of two
+// dependent equality rows, one of which is also a multiple of the hard
+// equality row, which leave x_0 - x_1 = 1 / 2 and one degree of freedom;
+// then after a change of the right-hand sides of the equality rows, which
+// sets the workspace up anew
+
+static void test_daqp_eqred( void )
+{
+ std::cout << "HQPDAQPSolver eliminating the equality rows" << std::endl;
+ if( ! Solver::has_Solver( "HQPDAQPSolver" ) ) {
+  std::cout << " -> skipped, no DAQP" << std::endl;
+  return;
+  }
+ const int e0 = errors;
+
+ Data dep = hard_data();
+ dep.A[ 0 ].resize( 2 , 2 );
+ dep.A[ 0 ] << 1 , -1 ,
+               2 , -2;
+ dep.b[ 0 ] = { 0.5 , 1 };
+ Mat A1( 1 , 2 );
+ A1 << 1 , 1;
+ dep.A[ 1 ] = A1;
+ dep.b[ 1 ] = { 1 };
+
+ for( Data D : { edge_data() , hard_data() , integrator_data() , dep } ) {
+  HQPBlock block;
+  load( block , D );
+  generate( block );
+  auto s = attach_daqp( block , "daqp-eqred.txt" );
+  CHECK( s );
+  if( s ) {
+   CHECK( daqp_agrees( s , D , nullptr , "daqp.txt" , 1e-6 ) );
+   for( Index p = 0 ; p < D.b.size() ; ++p )
+    if( ! D.b[ p ].empty() ) {
+     for( auto & bi : D.b[ p ] )
+      bi += 0.25;
+     block.set_b( p , D.b[ p ] );
+     }
+   CHECK( daqp_agrees( s , D , nullptr , "daqp.txt" , 1e-6 ) );
+   }
+  block.unregister_Solvers( true );
+  }
+
+ std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
+// HQPSolver with intMergeZero (merge-zero.txt) on the integrator: the
+// second compute() merges levels 0 to 2, zero at the first one, into level
+// 3, with the same values; then level 1 is made nonzero (x_0 >= 2 against
+// x_0 <= 1), so that level 3 with the merged ones is infeasible and the
+// cascade is solved anew, with the values of a new HQPSolver
+
+static void test_merge_zero( void )
+{
+ std::cout << "HQPSolver merging the levels zero before" << std::endl;
+ const int e0 = errors;
+
+ Data D = integrator_data();
+ HQPBlock block;
+ load( block , D );
+ generate( block );
+ auto s = attach_daqp( block , "merge-zero.txt" );
+ CHECK( s );
+ for( int run = 0 ; s && ( run < 2 ) ; ++run ) {
+  CHECK( s->compute() == Solver::kOK );
+  std::vector< double > val;
+  for( Index p = 0 ; p < s->get_num_solved_levels() ; ++p )
+   val.push_back( s->get_level_value( p ) );
+  CHECK( values_are( val , { 0 , 0 , 0 , 4.5 , 0.5 } , 1e-7 ) );
+  }
+ if( s ) {
+  D.d[ 1 ] = { 1 , -2 , 1 , 1 };
+  block.set_d( 1 , D.d[ 1 ] );
+  CHECK( daqp_agrees( s , D , nullptr , "merge-zero.txt" , 1e-7 ) );
+  }
+
+ block.unregister_Solvers( true );
  std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
  }
 
@@ -5385,6 +5484,8 @@ int main( int argc , char ** argv )
  test_stage_solver();
  test_level_scale();
  test_daqp();
+ test_daqp_eqred();
+ test_merge_zero();
 
  std::cout << ( errors ? "HQPBlock: FAILED" : "HQPBlock: all tests passed" )
            << std::endl;
