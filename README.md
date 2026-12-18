@@ -208,9 +208,14 @@ follows is about building the module yourself.
 - Optionally, for `HQPDAQPSolver`, [DAQP](https://github.com/darnstrom/daqp)
   with `daqp_set_soft_weights()`, found in `DAQP_ROOT` (CMake, which
   skips it with `-DHQPBlock_USE_DAQP=OFF`) or in the `DAQP_ROOT` of
-  `extlib/makefile-paths` (makefiles). The instances of
-  `data/nc4` are downloaded from the GitLab Package Registry by the system
-  tests that read them.
+  `extlib/makefile-paths` (makefiles); with the shared libraries
+  `HQPDAQPSolver` is in a plugin of its own, the only binary that links
+  DAQP, loaded when a program asks the factory for it (with the makefiles,
+  where the objects of the module go in its shared library), and with the
+  static libraries, and with the makefiles of a program that links the
+  objects of the module as they are, it is linked with the module. The
+  instances of `data/nc4` are downloaded from the GitLab Package Registry
+  by the system tests that read them.
 - For the tools, Python with numpy and netCDF4 (`tools/npz2nc4.py`), and
   the HO-MPC package with its requirements (`tools/ho_mpc_radial.py`).
 

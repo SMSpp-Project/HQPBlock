@@ -112,6 +112,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Tomlin, Rao et al.), and says that the inequality tasks as least-squares
   terms with the exact search along the step are our construction; that of
   `intRelaxLower` of `HQPSolver` says why 1 is the default
+- the makefiles declare `HQPDAQPSolver` by `SMSppSOplugin` of the core:
+  wherever the objects of the module go in its shared library, each is a plugin
+  of its own, linked to DAQP, which the library of the module and the programs
+  that link it no longer are [see `lib/makefile-shared` of SMS++]
+
+- with the shared libraries `HQPDAQPSolver` is in a plugin of its own [see
+  `smspp_backend()` in `SMSppModule.cmake` of SMS++], the only binary that
+  links DAQP, which a program loads when it asks the factory for it: the
+  library of the module and the programs that link it no longer need
+  DAQP
 
 - a level of `HQPSolver` that its inner Solver ends with `kOK` while a row
   of the `HQPBlock` imposed by separation is violated (the loop of solves

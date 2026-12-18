@@ -38,21 +38,19 @@ debug: $(DIR)/$(NAME)
 
 # define & include the necessary modules- - - - - - - - - - - - - - - - - - -
 
-# SMS++
-SMS++SDR = ../../SMS++
-include $(SMS++SDR)/lib/makefile-inc
-
-# HQPBlock
+# HQPBlock and core SMS++, as the shared libraries of the makefiles, with
+# the classes that wrap an external library in their plugins [see
+# SMSppSOplugin in lib/makefile-shared of SMS++]
 HQPBkSDR = ..
-include $(HQPBkSDR)/makefile-s
+include $(HQPBkSDR)/makefile-c
 
 # main module (linking phase) - - - - - - - - - - - - - - - - - - - - - - - -
 
 # object files
-MOBJ =  $(HQPBkOBJ) $(SMS++OBJ)
+MOBJ =  $(HQPBkOBJ)
 
 # libraries
-MLIB =  $(HQPBkLIB) $(SMS++LIB)
+MLIB =  $(HQPBkLIB)
 
 $(DIR)/$(NAME): $(MOBJ) $(DIR)/test.o
 	$(CC) -o $(DIR)/$(NAME) $(DIR)/test.o $(MOBJ) $(MLIB) $(SW)
