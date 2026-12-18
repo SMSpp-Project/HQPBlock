@@ -140,6 +140,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `HQPDAQPSolver` fixes the slack of an equality row of a level solved up
+  to the primal tolerance of DAQP on either side rather than at its value
+  itself, at which, when the rows of the levels solved put x on the
+  boundary of a hard row, DAQP could find the next level infeasible by
+  rounding: so it did, with its arithmetic contracted into fused
+  multiply-adds by clang on arm64, on the hard rows of the unit test
+
 - the cut of Kelley or of Veinott of a quadratic hard row has the
   right-hand side of its linearization with every compiler: the gradient
   that the value of the row writes was read in the same expression, before

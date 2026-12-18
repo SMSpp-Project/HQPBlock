@@ -86,8 +86,9 @@ tells by an `HQPBlockMod`, are formed again, and each level starts from
 its rows in the previous working set (`intWarmStart`). Its results are
 those of `HQPSolver`, with the solution of the whole hierarchy as that of
 every level, and no duals. The levels are solved as in `daqp_hiqp()` but
-for the slack of an equality row, which is fixed on both sides, as
-`HQPSolver` does, rather than only on the side it violates.
+for the slack of an equality row, which is fixed on both sides up to the
+primal tolerance of DAQP, as `HQPSolver` does, rather than only on the side
+it violates.
 
 `HQPDistBlock` is the same hierarchy with its variables split among owners,
 e.g., the robots of a multi-robot Model Predictive Control, so that it can

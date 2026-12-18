@@ -376,9 +376,13 @@ int HQPDAQPSolver::compute( bool changedvars )
  const auto & wi = hb->get_wi();
  const int reached = d.m ? d.work.m : 0;
  // the slack of a row of a solved level, how much its upper bound has moved
- // (both bounds of an equality row are at its value [see solve_levels()])
+ // (the bounds of an equality row are around its value [see
+ // solve_levels()], whence their middle)
  const auto shifted = [ & ]( int i ) {
-  return( d.work.dupper[ i ] / d.work.scaling[ i ] - d.bu[ i ] );
+  const c_float u = ( d.bl[ i ] == d.bu[ i ] ) ?
+                    ( d.work.dupper[ i ] + d.work.dlower[ i ] ) / 2 :
+                    d.work.dupper[ i ];
+  return( u / d.work.scaling[ i ] - d.bu[ i ] );
   };
  for( Index p = 0 ; p < P ; ++p ) {
   const bool fixed = d.bp[ p + 1 ] <= reached;
@@ -571,11 +575,11 @@ int HQPDAQPSolver::setup( void )
 /*--------------------------------------------------------------------------*/
 // the hierarchy level by level on the workspace of DAQP, as daqp_hiqp() but
 // for the slacks of the equality rows: after a level, both bounds of each
-// of its equality rows go to its value, rather than only that of the side
-// the row violates, so that its slack is fixed exactly, as in an HQPSolver,
-// and the next levels cannot reduce it; each level starts from its rows
-// marked active by the previous solve; returns the exit flag, with iters
-// the iterations of all the levels
+// of its equality rows go to its value up to the primal tolerance, rather
+// than only that of the side the row violates, so that its slack is fixed,
+// as in an HQPSolver, and the next levels cannot reduce it; each level
+// starts from its rows marked active by the previous solve; returns the
+// exit flag, with iters the iterations of all the levels
 
 int HQPDAQPSolver::solve_levels( int & iters )
 {
@@ -653,7 +657,9 @@ int HQPDAQPSolver::solve_levels( int & iters )
    }
 
   // the slacks fixed: an inequality row at its violation, if any, an
-  // equality row at its value M_i u on both sides
+  // equality row at its value M_i u on both sides, up to the primal
+  // tolerance, without which the rows that put x on the boundary of a hard
+  // row may make the next level infeasible by the rounding of DAQP
   for( int i = 0 ; i < work->n_active ; ++i ) {
    const int id = work->WS[ i ];
    if( ( id < start ) || ( d.qp.blower[ id ] == d.qp.bupper[ id ] ) )
@@ -668,7 +674,8 @@ int HQPDAQPSolver::solve_levels( int & iters )
     c_float val = 0;
     for( int l = 0 ; l < n ; ++l )
      val += Mj[ l ] * work->u[ l ];
-    work->dupper[ j ] = work->dlower[ j ] = val;
+    work->dupper[ j ] = val + tol;
+    work->dlower[ j ] = val - tol;
     }
 
   for( int j = start ; j < end ; ++j )
