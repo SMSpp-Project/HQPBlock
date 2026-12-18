@@ -814,8 +814,9 @@ class HQPBlock : public HQPLevelBlock
   * ) \f$ with \f$ \lambda \in ( 0 , 1 ] \f$ where the segment crosses the
   * boundary \f$ g_i = u_i \f$ (up to \f$ \tau \sigma_i( x ) \f$, by a
   * safeguarded regula falsi), whose cut is tangent to the set of
-  * the row and still separates \f$ x \f$. In the logarithmic form, a
-  * sum-exp row is linearized as
+  * the row and still separates \f$ x \f$; if that cut is not finite
+  * (e.g., \f$ g_i \f$ is NaN where the search ends), the cut is that at
+  * \f$ x \f$. In the logarithmic form, a sum-exp row is linearized as
   *
   * \f[
   *   \log \sum_k c_{ik} \exp( a_{ik}^\top x + b_{ik} ) - \log( u_i -
@@ -969,10 +970,10 @@ class HQPBlock : public HQPLevelBlock
   * stopped at its largest number of passes before the cuts converged. The
   * rule is that of the separation: a row violated beyond the tolerance
   * still holds if the last call of generate_dynamic_constraints() was at
-  * this very \f$ x \f$ and each cut it gave for the row was already in
-  * the model [see known_cut()], since the violation is then the accuracy
-  * of the inner Solver on cuts it has (e.g., the primal tolerance of an
-  * active-set method above \f$ \tau \f$), which no cut can remove. With
+  * this very \f$ x \f$ and each cut it gave for the row was finite and
+  * already in the model [see known_cut()], since the violation is then the
+  * accuracy of the inner Solver on cuts it has (e.g., the primal tolerance
+  * of an active-set method above \f$ \tau \f$), which no cut can remove. With
   * the linear hard rows lazy, it also returns false if one of them that is
   * not in the model is violated beyond \f$ \tau_L \max\{ 1 , | d_h | \}
   * \f$, i.e., if the separation would add it; those in the model are the

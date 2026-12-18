@@ -138,7 +138,14 @@
  *   one, what it refuses (no stage structure, a level above the dynamics,
  *   a row of the dynamics with two states of its stage, a row out of its
  *   given stage only at its level, a Block that is not an HQPBlock, wrong
- *   parameters) and the iteration limit;
+ *   parameters) and the iteration limit; the same with the residuals of the
+ *   rows updated along the steps (intResUpdate) and with the warm start
+ *   shifted by one stage (intWarmStart 2);
+ *
+ * - HQPStageSolver::piecewise_min() against the search that computes the
+ *   derivative anew on every segment, on random functions with coincident
+ *   breakpoints, terms constant along the step and the minimizer at 0, at
+ *   the end and inside: the same result, bit by bit;
  *
  * - HQPSolver with the Objective of each level at value about 1
  *   (intLevelScale, level-scale.txt) on the integrator, its inner Solver an
@@ -153,7 +160,12 @@
  *   HQPDAQPSolver on a new HQPBlock with the changed data;
  *
  * - with instance files as arguments, only HQPStageSolver on each of them,
- *   against the solution of each level that it carries.
+ *   against the solution of each level that it carries, also with the
+ *   residuals updated along the steps (intResUpdate 50), and on each pair
+ *   of consecutive steps of the same run (the second one reached by
+ *   Modification of the HQPBlock of the first one), with the warm start by
+ *   index, shifted by one stage, and with the residuals updated, whose
+ *   iterations are printed.
  *
  * The HQPSolver with the inner Solvers of other modules is tested by the
  * suite HQPBlock of the system tests of SMS++.
@@ -166,7 +178,9 @@
 /*------------------------------ INCLUDES ----------------------------------*/
 /*--------------------------------------------------------------------------*/
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <iomanip>
@@ -2013,8 +2027,11 @@ struct Cascade
  std::vector< HQPStageSolver * > s;
  long iter = 0;   // the iterations of the last run()
  int status = 0;  // the first status not kOK, kOK if none
+ int warm = 1;    // intWarmStart of the Solvers
+ int res = 0;     // intResUpdate of the Solvers
 
- explicit Cascade( HQPBlock & b ) : block( b ) { }
+ explicit Cascade( HQPBlock & b , int w = 1 , int r = 0 )
+  : block( b ) , warm( w ) , res( r ) { }
 
  ~Cascade() { block.unregister_Solvers( true ); }
 
@@ -2023,6 +2040,8 @@ struct Cascade
    auto x = dynamic_cast< HQPStageSolver * >(
      Solver::new_Solver( "HQPStageSolver" ) );
    x->set_Block( &block );
+   x->set_par( HQPStageSolver::intWarmStart , warm );
+   x->set_par( HQPStageSolver::intResUpdate , res );
    block.register_Solver( x );
    s.push_back( x );
    }
@@ -2563,6 +2582,111 @@ static void test_recursion( void )
  }
 
 /*--------------------------------------------------------------------------*/
+// the minimizer on [ 0 , T ] of the convex piecewise quadratic function
+// whose derivative is b + a t + sum_i w_i max( 0 , rho_i + sigma_i t )
+// sigma_i, with the derivative computed anew on every segment
+
+static double piecewise_min_ref( double a , double b , const Vec & w ,
+				 const Vec & rho , const Vec & sigma ,
+				 double T )
+{
+ std::vector< double > bp;
+ for( Index i = 0 ; i < rho.size() ; ++i )
+  if( sigma[ i ] != 0 ) {
+   const double t = -rho[ i ] / sigma[ i ];
+   if( ( t > 0 ) && ( t < T ) )
+    bp.push_back( t );
+   }
+ std::sort( bp.begin() , bp.end() );
+ bp.push_back( T );
+
+ double ta = 0;
+ for( double tb : bp ) {
+  if( tb <= ta )
+   continue;
+  const double tm = ( ta + tb ) / 2;
+  double alpha = b , beta = a;
+  for( Index i = 0 ; i < rho.size() ; ++i )
+   if( rho[ i ] + sigma[ i ] * tm > 0 ) {
+    alpha += w[ i ] * rho[ i ] * sigma[ i ];
+    beta += w[ i ] * sigma[ i ] * sigma[ i ];
+    }
+  if( alpha + beta * tb >= 0 ) {
+   if( alpha + beta * ta >= 0 )
+    return( ta );
+   return( std::clamp( -alpha / beta , ta , tb ) );
+   }
+  ta = tb;
+  }
+ return( T );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+static void test_piecewise_min( void )
+{
+ std::cout << "HQPStageSolver::piecewise_min" << std::endl;
+ const int e0 = errors;
+ std::mt19937 g( 2026 );
+ std::uniform_real_distribution< double > U( -1 , 1 );
+ long n_zero = 0 , n_end = 0 , n_in = 0 , n_diff = 0;
+ const int cases = 20000;
+ for( int c = 0 ; c < cases ; ++c ) {
+  const Index l = g() % 60;
+  Vec w( l ) , rho( l ) , sig( l );
+  for( Index i = 0 ; i < l ; ++i ) {
+   w[ i ] = ( g() % 5 == 0 ) ? 0 : std::abs( U( g ) ) * 10;
+   rho[ i ] = U( g ) * 3;
+   sig[ i ] = U( g ) * 3;
+   switch( g() % 8 ) {
+    case( 0 ):  // constant along the step
+     sig[ i ] = 0;
+     break;
+    case( 1 ):  // zero at 0
+     rho[ i ] = 0;
+     break;
+    case( 2 ):  // the breakpoint of an earlier term
+     if( i > 0 ) {
+      sig[ i ] = sig[ i - 1 ] * 2;
+      rho[ i ] = rho[ i - 1 ] * 2;
+      }
+     break;
+    case( 3 ):  // a breakpoint at a round value, repeated
+     sig[ i ] = ( g() % 2 ) ? 0.5 : -0.5;
+     rho[ i ] = -sig[ i ] * 0.25 * double( 1 + g() % 3 );
+     break;
+    default:
+     break;
+    }
+   }
+  const double a = ( g() % 4 == 0 ) ? 0 : std::abs( U( g ) );
+  const double b = U( g ) * 20;
+  const double T = ( g() % 10 == 0 ) ? 0 : std::abs( U( g ) ) * 2;
+  const double t0 = piecewise_min_ref( a , b , w , rho , sig , T );
+  const double t1 = HQPStageSolver::piecewise_min( a , b , w , rho , sig , T );
+  if( std::memcmp( &t0 , &t1 , sizeof( double ) ) ) {
+   if( ! n_diff )
+    std::cout << "  case " << c << ": " << t1 << " instead of " << t0
+	      << std::endl;
+   ++n_diff;
+   }
+  if( t0 == 0 )
+   ++n_zero;
+  else
+   if( t0 == T )
+    ++n_end;
+   else
+    ++n_in;
+  }
+ CHECK( n_diff == 0 );
+ CHECK( ( n_zero > 0 ) && ( n_end > 0 ) && ( n_in > 0 ) );
+ std::cout << " " << cases << " random functions, minimizer at 0 " << n_zero
+	   << ", at the end " << n_end << ", inside " << n_in
+	   << ": the same bit by bit" << ( errors == e0 ? " -> OK" : " -> KO" )
+	   << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
 /*------------------------- THE HQPStageSolver -----------------------------*/
 /*--------------------------------------------------------------------------*/
 
@@ -2571,8 +2695,9 @@ static void test_stage_solver( void )
  std::cout << "HQPStageSolver" << std::endl;
 
  // the levels of the integrator, whose values are known; with the stages
- // of the rows given, the same
- for( int given = 0 ; given < 2 ; ++given ) {
+ // of the rows given, the same; also with the residuals updated at each
+ // step and with the warm start shifted
+ for( int given = 0 ; given < 4 ; ++given ) {
   const int e0 = errors;
   Data D = integrator_data();
   if( given ) {
@@ -2581,8 +2706,10 @@ static void test_stage_solver( void )
    }
   HQPBlock block;
   load( block , D );
-  Cascade cs( block );
-  const auto val = cs.run();
+  Cascade cs( block , given == 3 ? 2 : 1 , given == 2 ? 1 : 0 );
+  auto val = cs.run();
+  if( given == 3 )  // again, from the previous compute()
+   val = cs.run();
   CHECK( cs.status == Solver::kOK );
   CHECK( values_are( val , { 0 , 0 , 0 , 4.5 , 0.5 } , 1e-7 ) );
   Vec x;
@@ -2591,7 +2718,9 @@ static void test_stage_solver( void )
 	   std::abs( x[ 2 ] - 1 ) + std::abs( x[ 3 ] - 2 ) <
 	 1e-6 );
   std::cout << " the integrator"
-	    << ( given ? ", stages of the rows given" : "" )
+	    << ( given == 1 ? ", stages of the rows given" :
+		 given == 2 ? ", residuals updated" :
+		 given == 3 ? ", warm start shifted" : "" )
 	    << ": values 0, 0, 0, "
 	    << "9/2, 1/2 in " << cs.iter << " iterations"
 	    << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
@@ -2640,30 +2769,34 @@ static void test_stage_solver( void )
  {
   const int e0 = errors;
   Data D = integrator_data();
-  HQPBlock warm , cold;
+  HQPBlock warm , cold , shift , upd;
   load( warm , D );
   load( cold , D );
-  Cascade cw( warm ) , cc( cold );
+  load( shift , D );
+  load( upd , D );
+  Cascade cw( warm ) , cc( cold ) , cs( shift , 2 ) , cu( upd , 1 , 1 );
   for( Index p = 0 ; p < warm.get_num_levels() ; ++p )
    cc.solver( p )->set_par( HQPStageSolver::intWarmStart , 0 );
   cw.run();
   cc.run();
+  cs.run();
+  cu.run();
   long iw = 0 , ic = 0;
   for( int k = 0 ; k < 2 ; ++k ) {
-   if( k == 0 ) {
-    warm.set_b( 3 , { 1.5 } );
-    cold.set_b( 3 , { 1.5 } );
-    }
-   else {
-    Mat A0( 2 , 4 );
-    A0 << -0.5 , 0 , 1 , 0 , 0 , -0.5 , -1 , 1;
-    warm.set_A( 0 , sparse( A0 ) );
-    cold.set_A( 0 , sparse( A0 ) );
-    }
+   for( HQPBlock * b : { &warm , &cold , &shift , &upd } )
+    if( k == 0 )
+     b->set_b( 3 , { 1.5 } );
+    else {
+     Mat A0( 2 , 4 );
+     A0 << -0.5 , 0 , 1 , 0 , 0 , -0.5 , -1 , 1;
+     b->set_A( 0 , sparse( A0 ) );
+     }
    const auto vw = cw.run();
    iw += cw.iter;
    const auto vc = cc.run();
    ic += cc.iter;
+   const auto vs = cs.run();
+   const auto vu = cu.run();
    // a new HQPBlock with the new data
    HQPBlock fresh;
    Data F = D;
@@ -2675,13 +2808,16 @@ static void test_stage_solver( void )
    Cascade cf( fresh );
    const auto vf = cf.run();
    CHECK( ( cw.status == Solver::kOK ) && ( cc.status == Solver::kOK ) );
+   CHECK( ( cs.status == Solver::kOK ) && ( cu.status == Solver::kOK ) );
    CHECK( values_are( vw , vf , 1e-9 ) );
    CHECK( values_are( vc , vf , 1e-9 ) );
+   CHECK( values_are( vs , vf , 1e-9 ) );
+   CHECK( values_are( vu , vf , 1e-9 ) );
    }
   CHECK( iw <= ic );
   std::cout << " two steps of Model Predictive Control: iterations warm " << iw
-	    << ", cold " << ic << ( errors == e0 ? " -> OK" : " -> KO" )
-	    << std::endl;
+	    << ", cold " << ic << "; warm shifted and residuals updated agree"
+	    << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
   }
 
  // what does not fit, and the parameters
@@ -2748,8 +2884,15 @@ static void test_stage_solver( void )
   CHECK( s.int_par_str2idx( "intWarmStart" ) == HQPStageSolver::intWarmStart );
   CHECK( s.dbl_par_str2idx( "dblRankTol" ) == HQPStageSolver::dblRankTol );
   CHECK( s.dbl_par_idx2str( HQPStageSolver::dblDualTol ) == "dblDualTol" );
+  CHECK( s.get_int_par( HQPStageSolver::intResUpdate ) == 0 );
+  CHECK( s.int_par_str2idx( "intResUpdate" ) == HQPStageSolver::intResUpdate );
+  CHECK( s.int_par_idx2str( HQPStageSolver::intResUpdate ) == "intResUpdate" );
+  s.set_par( HQPStageSolver::intWarmStart , 2 );
+  CHECK( s.get_int_par( HQPStageSolver::intWarmStart ) == 2 );
   CHECK( throws< std::invalid_argument >(
-    [ & ]() { s.set_par( HQPStageSolver::intWarmStart , 2 ); } ) );
+    [ & ]() { s.set_par( HQPStageSolver::intWarmStart , 3 ); } ) );
+  CHECK( throws< std::invalid_argument >(
+    [ & ]() { s.set_par( HQPStageSolver::intResUpdate , -1 ); } ) );
   CHECK( throws< std::invalid_argument >(
     [ & ]() { s.set_par( HQPStageSolver::dblRankTol , -1.0 ); } ) );
 
@@ -2774,6 +2917,38 @@ static void test_stage_solver( void )
 // against those at the solution of each level that the file carries (the
 // group HQPReference, written by the code that generated it)
 
+// the solution of each level that the file carries, and the values of the
+// levels there
+
+static Mat file_solution( const std::string & file , HQPBlock & block ,
+			  std::vector< double > & ref )
+{
+ const Index P = block.get_num_levels() , n = block.get_num_var();
+ Mat X( P , n );
+ {
+  netCDF::NcFile f( file , netCDF::NcFile::read );
+  Eigen::Matrix< double , Eigen::Dynamic , Eigen::Dynamic ,
+    Eigen::RowMajor > Xr(
+    P , n );
+  f.getGroup( "HQPReference" ).getVar( "X" ).getVar( Xr.data() );
+  X = Xr;
+  }
+
+ ref.clear();
+ for( Index p = 0 ; p < P ; ++p ) {
+  Vec x( n );
+  for( Index j = 0 ; j < n ; ++j )
+   x[ j ] = X( p , j );
+  generate( block );
+  block.set_x_values( x );
+  Vec v , w;
+  ref.push_back( block.level_slacks( p , v , w ) );
+  }
+ return( X );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 static void test_file( const std::string & file )
 {
  const int e0 = errors;
@@ -2787,29 +2962,12 @@ static void test_file( const std::string & file )
  CHECK( block->get_num_stages() > 0 );
 
  const Index P = block->get_num_levels() , n = block->get_num_var();
- Mat X( P , n );
- {
-  netCDF::NcFile f( file , netCDF::NcFile::read );
-  Eigen::Matrix< double , Eigen::Dynamic , Eigen::Dynamic ,
-    Eigen::RowMajor > Xr(
-    P , n );
-  f.getGroup( "HQPReference" ).getVar( "X" ).getVar( Xr.data() );
-  X = Xr;
-  }
-
  std::vector< double > ref;
- for( Index p = 0 ; p < P ; ++p ) {
-  Vec x( n );
-  for( Index j = 0 ; j < n ; ++j )
-   x[ j ] = X( p , j );
-  generate( *block );
-  block->set_x_values( x );
-  Vec v , w;
-  ref.push_back( block->level_slacks( p , v , w ) );
-  }
+ const Mat X = file_solution( file , *block , ref );
 
- {
-  Cascade cs( *block );
+ // as it is, and with the residuals updated along the steps
+ for( int res : { 0 , 50 } ) {
+  Cascade cs( *block , 1 , res );
   const auto val = cs.run();
   CHECK( cs.status == Solver::kOK );
   CHECK( values_are( val , ref , 1e-5 ) );
@@ -2818,14 +2976,69 @@ static void test_file( const std::string & file )
   double dx = 0;
   for( Index j = 0 ; j < n ; ++j )
    dx = std::max( dx , std::abs( x[ j ] - X( P - 1 , j ) ) );
-  std::cout << " " << nm << ": " << P << " levels, " << n << " columns, "
-	    << block->get_num_stages() << " stages, " << cs.iter
-	    << " iterations, |x - file| " << dx << ", values";
+  std::cout << " " << nm << ( res ? ", residuals updated" : "" ) << ": " << P
+	    << " levels, " << n << " columns, " << block->get_num_stages()
+	    << " stages, " << cs.iter << " iterations, |x - file| " << dx
+	    << ", values";
   for( Index p = 0 ; p < P ; ++p )
    std::cout << " " << val[ p ] << " (" << ref[ p ] << ")";
   std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
   }
  delete block;
+ }
+
+/*--------------------------------------------------------------------------*/
+// the step of the file next after the step of the file first, reached by
+// Modification of the HQPBlock of first (the data of each level), with
+// the warm start by index, shifted by one stage, and with the residuals
+// updated along the steps, against the solution that next carries
+
+static void test_steps( const std::string & first , const std::string & next )
+{
+ const int e0 = errors;
+ auto cur = dynamic_cast< HQPBlock * >( Block::deserialize( next ) );
+ if( ! cur ) {
+  std::cout << " " << next << ": cannot read the HQPBlock -> KO" << std::endl;
+  ++errors;
+  return;
+  }
+ std::vector< double > ref;
+ file_solution( next , *cur , ref );
+
+ std::cout << " " << std::filesystem::path( first ).stem().string() << " -> "
+	   << std::filesystem::path( next ).stem().string()
+	   << ": iterations by index, shifted, residuals updated";
+ for( int mode = 0 ; mode < 3 ; ++mode ) {
+  auto block = dynamic_cast< HQPBlock * >( Block::deserialize( first ) );
+  if( ! block ) {
+   std::cout << " -> KO" << std::endl;
+   ++errors;
+   delete cur;
+   return;
+   }
+  {
+   Cascade cs( *block , mode == 1 ? 2 : 1 , mode == 2 ? 50 : 0 );
+   cs.run();
+   for( Index p = 0 ; p < cur->get_num_levels() ; ++p ) {
+    const Index e = cur->get_eq_start( p ) , i = cur->get_ineq_start( p );
+    const auto & b = cur->get_b();
+    const auto & d = cur->get_d();
+    block->set_b( p , Vec( b.begin() + e ,
+			   b.begin() + e + cur->get_num_eq_rows( p ) ) );
+    block->set_d( p , Vec( d.begin() + i ,
+			   d.begin() + i + cur->get_num_ineq_rows( p ) ) );
+    block->set_A( p , cur->get_A( p ) );
+    block->set_C( p , cur->get_C( p ) );
+    }
+   const auto val = cs.run();
+   CHECK( cs.status == Solver::kOK );
+   CHECK( values_are( val , ref , 1e-5 ) );
+   std::cout << ( mode ? ", " : " " ) << cs.iter;
+   }
+  delete block;
+  }
+ std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+ delete cur;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -5125,6 +5338,22 @@ int main( int argc , char ** argv )
   std::cout << "HQPStageSolver on the instance files" << std::endl;
   for( int i = 1 ; i < argc ; ++i )
    test_file( argv[ i ] );
+  // the pairs of consecutive steps of the same run, <run>_s<step>.nc4
+  auto split = []( const std::string & f , std::string & run ) {
+   const std::string nm = std::filesystem::path( f ).stem().string();
+   const auto k = nm.rfind( "_s" );
+   if( ( k == std::string::npos ) || ( k + 2 >= nm.size() ) ||
+       ( nm.find_first_not_of( "0123456789" , k + 2 ) != std::string::npos ) )
+    return( -1L );
+   run = nm.substr( 0 , k );
+   return( std::stol( nm.substr( k + 2 ) ) );
+   };
+  for( int i = 2 ; i < argc ; ++i ) {
+   std::string r0 , r1;
+   const long s0 = split( argv[ i - 1 ] , r0 ) , s1 = split( argv[ i ] , r1 );
+   if( ( s0 >= 0 ) && ( r0 == r1 ) && ( s1 == s0 + 1 ) )
+    test_steps( argv[ i - 1 ] , argv[ i ] );
+   }
   std::cout << ( errors ? "HQPBlock: FAILED" : "HQPBlock: all tests passed" )
 	    << std::endl;
   return( errors ? 1 : 0 );
@@ -5152,6 +5381,7 @@ int main( int argc , char ** argv )
  test_dist_benders();
  test_stage_data();
  test_recursion();
+ test_piecewise_min();
  test_stage_solver();
  test_level_scale();
  test_daqp();

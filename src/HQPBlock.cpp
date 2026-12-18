@@ -1495,10 +1495,12 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
     continue;
    const double ftol = tol * sc;  // that of the boundary point
 
-   // violated, and no new cut for it: all of them are in the model
+   // violated, and no new cut for it: all of them are in the model,
+   // unless one was lost for not being finite
    const auto n0 = newrefs.size();
+   bool lost = false;
    const auto mark = [ & ]() {
-    if( newrefs.size() == n0 )
+    if( ( newrefs.size() == n0 ) && ( ! lost ) )
      v_sep_known[ r ] = true;
     };
 
@@ -1563,8 +1565,11 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
 
      LinearFunction::v_coeff_pair cf;
      double rhs = 0 , scale = 1 , alpha = 0;
-     if( ( ! term_cut( k , i , t , pt , cf , rhs , scale , alpha ) ) ||
-         known_cut( r , cf , rhs , t ) )
+     if( ! term_cut( k , i , t , pt , cf , rhs , scale , alpha ) ) {
+      lost = true;
+      continue;
+      }
+     if( known_cut( r , cf , rhs , t ) )
       continue;
      Vec_double mb;
      if( k != kQuadRow )
@@ -1596,13 +1601,24 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
      }
     }
 
-   for( int c = 0 ; c < ( ( moved && ( maxc != 1 ) ) ? 2 : 1 ) ; ++c ) {
+   const int nc = ( moved && ( maxc != 1 ) ) ? 2 : 1;
+   for( int c = 0 ; c < nc ; ++c ) {
     LinearFunction::v_coeff_pair cf;
     double rhs = 0 , scale = 1;
     bool lg = false;
     Vec_double mb;
-    if( ( ! row_cut( k , i , c ? x : xf , bits & 2 , cf , rhs , scale , lg ,
-                     mb ) ) || known_cut( r , cf , rhs ) )
+    bool ok = row_cut( k , i , c ? x : xf , bits & 2 , cf , rhs , scale , lg ,
+                       mb );
+    if( ( ! ok ) && ( c == 0 ) && moved ) {
+     // not finite at the boundary point: Kelley at x, valid by convexity
+     ok = row_cut( k , i , x , bits & 2 , cf , rhs , scale , lg , mb );
+     c = nc;
+     }
+    if( ! ok ) {
+     lost = true;
+     continue;
+     }
+    if( known_cut( r , cf , rhs ) )
      continue;
     push( r , std::move( cf ) , rhs , scale , lg , std::move( mb ) ,
           Inf< Index >() );
