@@ -1410,14 +1410,18 @@ int HQPStageSolver::compute( bool changedvars )
  // the working set and the violated tasks of the previous compute(), first
  // shifted by one stage with intWarmStart 2; if the subproblem they give is
  // solved by a feasible point, the first iteration starts there with its
- // solution, and with the solution itself if it violates the same tasks
+ // solution, and with the solution itself if it violates the same tasks;
+ // the rows active at z are not in it, since z is left: they are those of
+ // another point, and with the previous working set they may meet nowhere
  bool reuse = false;
  const bool prev = ( f_ws_level == f_p );
  if( f_warm_start && prev ) {
   const double inc0 = f_incons;
   double incw = 0;
   for( int sh = ( f_warm_start == 2 ) ; sh >= 0 ; --sh ) {
-   auto wtry = work;
+   std::vector< char > wtry( v_hard.size() , 0 );
+   for( Index t = 0 ; t < v_hard.size() ; ++t )
+    wtry[ t ] = v_hard[ t ].eq;
    for( auto i : sh ? shift_rows( v_W ) : v_W )
     if( ( i < nin ) && ( hard_of[ i ] != Inf< Index >() ) )
      wtry[ hard_of[ i ] ] = 1;
