@@ -3,7 +3,7 @@
 #
 # The BlockSolverConfig that the unit test gives to an HQPBlock to compare
 # the elimination of the equality rows of HQPDAQPSolver with its plain
-# solve (daqp.txt): the same HQPDAQPSolver with intEqReduction 1.
+# solve (daqp.txt): its ComputeConfig (daqp-cfg.txt) with intEqReduction 1.
 #
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 # - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -21,14 +21,13 @@ HQPDAQPSolver  # name of 1st Solver
 
 # now all the ComputeConfig - - - - - - - - - - - - - - - - - - - - - - - - -
 
-ComputeConfig # exact type of the ComputeConfig object
+*daqp-cfg.txt +
 
-1  # f_diff == 1 ==> all non-provided parameters are not changed
+1  # f_diff == 1 ==> only the entries below are changed
 
-2  # number of integer parameters
+1  # number of integer parameters
 
 # now all the integer parameters
-intWarmStart    1  # the working set kept from a compute() to the next one
 intEqReduction  1  # the equality rows of the levels fixed eliminated
 
 0  # number of double parameters
