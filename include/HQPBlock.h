@@ -1891,6 +1891,9 @@ class HQPBlock : public HQPLevelBlock
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// closes the channel opened by open_level_channel()
+ /** Closes the channel, whose GroupModification is shipped only if it holds
+  * some Modification, so that a change of level that changes nothing (e.g.,
+  * reset_levels() to the state the levels are in) issues nothing. */
 
  void close_level_channel( ModParam issueMod );
 
@@ -2208,6 +2211,7 @@ class HQPBlock : public HQPLevelBlock
  bool f_relax_lower;                ///< rows of the lower levels relaxed
  std::vector< char > v_lvl_state;   ///< the level_state of each level
  std::vector< char > v_lvl_obj;     ///< slacks of each level in Objective
+ GroupModification * f_lvl_group = nullptr;  ///< that of open_level_channel()
 
  unsigned char AR;     ///< bit-wise coded: what abstract is there
 

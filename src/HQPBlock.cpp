@@ -2770,18 +2770,25 @@ void HQPBlock::update_rows( bool eq , const SparseMatrix & M ,
 
 ModParam HQPBlock::open_level_channel( ModParam issueMod )
 {
+ f_lvl_group = nullptr;
  if( ( par2mod( issueMod ) == eNoMod ) || ( ! anyone_there() ) )
   return( issueMod );
- return( make_par( par2mod( issueMod ) ,
-                   open_channel( par2chnl( issueMod ) ) ) );
+ auto g = new GroupModification;
+ const auto chnl = open_channel( par2chnl( issueMod ) , g );
+ f_lvl_group = g;  // owned by the channel from now on
+ return( make_par( par2mod( issueMod ) , chnl ) );
  }
 
 /*--------------------------------------------------------------------------*/
 
 void HQPBlock::close_level_channel( ModParam issueMod )
 {
- if( ( par2mod( issueMod ) != eNoMod ) && anyone_there() )
-  close_channel( par2chnl( issueMod ) );
+ if( ! f_lvl_group )
+  return;
+ // an empty GroupModification is discarded rather than shipped
+ const bool empty = f_lvl_group->sub_Modifications().empty();
+ f_lvl_group = nullptr;
+ close_channel( par2chnl( issueMod ) , false , empty );
  }
 
 /*--------------------------------------------------------------------------*/

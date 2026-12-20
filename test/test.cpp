@@ -782,32 +782,42 @@ struct ModCount {
   }
  };
 
+static void count( const sp_Mod & m ,
+                   const DQuadFunction * f , ModCount & c )
+{
+ if( auto g = std::dynamic_pointer_cast< GroupModification >( m ) ) {
+  for( const auto & sm : g->sub_Modifications() )
+   count( sm , f , c );
+  return;
+  }
+ if( std::dynamic_pointer_cast< HQPBlockMod >( m ) )
+  ++c.data;
+ else if( std::dynamic_pointer_cast< RowConstraintMod >( m ) )
+  ++c.rhs;
+ else if( std::dynamic_pointer_cast< ConstraintMod >( m ) )
+  ++c.relax;
+ else if( std::dynamic_pointer_cast< VariableMod >( m ) )
+  ++c.var;
+ else if( auto fm = std::dynamic_pointer_cast< FunctionMod >( m ) ) {
+  if( fm->function() == f )
+   ++c.obj;
+  else if( std::dynamic_pointer_cast< C05FunctionModLin >( m ) )
+   ++c.coeff;
+  else
+   ++c.other;
+  }
+ else if( std::dynamic_pointer_cast< C05FunctionModVarsAddd >( m ) )
+  ++c.added;
+ else
+  ++c.other;
+ }
+
 static ModCount count( FakeSolver * s , const DQuadFunction * f )
 {
  ModCount c;
  auto & l = s->get_Modification_list();
- for( const auto & m : l ) {
-  if( std::dynamic_pointer_cast< HQPBlockMod >( m ) )
-   ++c.data;
-  else if( std::dynamic_pointer_cast< RowConstraintMod >( m ) )
-   ++c.rhs;
-  else if( std::dynamic_pointer_cast< ConstraintMod >( m ) )
-   ++c.relax;
-  else if( std::dynamic_pointer_cast< VariableMod >( m ) )
-   ++c.var;
-  else if( auto fm = std::dynamic_pointer_cast< FunctionMod >( m ) ) {
-   if( fm->function() == f )
-    ++c.obj;
-   else if( std::dynamic_pointer_cast< C05FunctionModLin >( m ) )
-    ++c.coeff;
-   else
-    ++c.other;
-   }
-  else if( std::dynamic_pointer_cast< C05FunctionModVarsAddd >( m ) )
-   ++c.added;
-  else
-   ++c.other;
-  }
+ for( const auto & m : l )
+  count( m , f , c );
  l.clear();
  return( c );
  }
@@ -4507,7 +4517,9 @@ static void test_daqp( void )
 // dependent equality rows, one of which is also a multiple of the hard
 // equality row, which leave x_0 - x_1 = 1 / 2 and one degree of freedom;
 // then after a change of the right-hand sides of the equality rows, which
-// sets the workspace up anew
+// sets the workspace up anew; the values are held to 1e-5, as the one
+// without fixes the slacks of the equality rows up to the primal tolerance
+// of DAQP, by which the next levels may move them, rather than exactly
 
 static void test_daqp_eqred( void )
 {
@@ -4535,14 +4547,14 @@ static void test_daqp_eqred( void )
   auto s = attach_daqp( block , "daqp-eqred.txt" );
   CHECK( s );
   if( s ) {
-   CHECK( daqp_agrees( s , D , nullptr , "daqp.txt" , 1e-6 ) );
+   CHECK( daqp_agrees( s , D , nullptr , "daqp.txt" , 1e-5 ) );
    for( Index p = 0 ; p < D.b.size() ; ++p )
     if( ! D.b[ p ].empty() ) {
      for( auto & bi : D.b[ p ] )
       bi += 0.25;
      block.set_b( p , D.b[ p ] );
      }
-   CHECK( daqp_agrees( s , D , nullptr , "daqp.txt" , 1e-6 ) );
+   CHECK( daqp_agrees( s , D , nullptr , "daqp.txt" , 1e-5 ) );
    }
   block.unregister_Solvers( true );
   }
