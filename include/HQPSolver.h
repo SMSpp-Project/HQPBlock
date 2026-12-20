@@ -223,7 +223,11 @@ class HQPSolver : public Solver
   * - intRelaxLower [1]: if 0, the rows of the levels below the
   *   current one are enforced, their slacks free and out of the Objective;
   *   if 1, they are relaxed and their slacks fixed to 0 [see
-  *   HQPBlock::reset_levels()];
+  *   HQPBlock::reset_levels()]; either way they constrain nothing and the
+  *   solution is the same, but with 1 the slacks of the lower levels are
+  *   fixed rather than free and, if \f$ \varepsilon > 0 \f$, the Hessian
+  *   of \f$ (L_p) \f$ in the free columns is positive definite, which some
+  *   inner Solvers require;
   *
   * - intLevelScale [0]: if 1, the Objective of level p is multiplied by
   *   \f$ 1 / f_p \f$ [see HQPLevelBlock::set_objective_scale()], \f$ f_p

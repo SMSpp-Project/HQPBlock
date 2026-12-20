@@ -92,8 +92,9 @@ tells by an `HQPBlockMod`, are formed again, and each level starts from
 its rows in the previous working set (`intWarmStart`). Its results are
 those of `HQPSolver`, with the solution of the whole hierarchy as that of
 every level, and no duals. The levels are solved as in `daqp_hiqp()` but
-for the slack of an equality row, which is fixed on both sides, as
-`HQPSolver` does, rather than only on the side it violates.
+for the slack of an equality row, which is fixed on both sides up to the
+primal tolerance of DAQP, as `HQPSolver` does, rather than only on the side
+it violates.
 
 `HQPDistBlock` is the same hierarchy with its variables split among owners,
 e.g., the robots of a multi-robot Model Predictive Control, so that it can
@@ -142,7 +143,12 @@ change; a subproblem recomputes the recursion only from the last stage
 whose rows or violated tasks have changed down to stage 0
 (`intIncremental`), and its rank decisions are taken by QR factorizations
 with column pivoting, with a singular value decomposition only where these
-cannot prove the rank (`intRankQR`). It needs only Eigen.
+cannot prove the rank (`intRankQR`). The search along the step takes the
+breakpoints from a heap; the residuals of the rows may be updated along the
+steps rather than computed anew at each iteration (`intResUpdate`), and the
+working set of the previous solve may be shifted by one stage, as in the
+next step of a Model Predictive Control (`intWarmStart` 2). It needs only
+Eigen.
 
 An `HQPBlock` is serialized into and deserialized out of netCDF, with the
 rows in compressed sparse row form and the stage structure, if any, in the
@@ -209,9 +215,14 @@ follows is about building the module yourself.
 - Optionally, for `HQPDAQPSolver`, [DAQP](https://github.com/darnstrom/daqp)
   with `daqp_set_soft_weights()`, found in `DAQP_ROOT` (CMake, which
   skips it with `-DHQPBlock_USE_DAQP=OFF`) or in the `DAQP_ROOT` of
-  `extlib/makefile-paths` (makefiles). The instances of
-  `data/nc4` are downloaded from the GitLab Package Registry by the system
-  tests that read them.
+  `extlib/makefile-paths` (makefiles); with the shared libraries
+  `HQPDAQPSolver` is in a plugin of its own, the only binary that links
+  DAQP, loaded when a program asks the factory for it (with the makefiles,
+  where the objects of the module go in its shared library), and with the
+  static libraries, and with the makefiles of a program that links the
+  objects of the module as they are, it is linked with the module. The
+  instances of `data/nc4` are downloaded from the GitLab Package Registry
+  by the system tests that read them.
 - For the tools, Python with numpy and netCDF4 (`tools/npz2nc4.py`), and
   the HO-MPC package with its requirements (`tools/ho_mpc_radial.py`).
 

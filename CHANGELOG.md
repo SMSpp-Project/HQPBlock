@@ -71,6 +71,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only where the QR factorization cannot prove the rank that the singular
   values give; `get_stage_steps()`, `get_num_qr()` and `get_num_svd()`
   count them, and the log of a `compute()` prints them
+- `intResUpdate` of `HQPStageSolver`, 0 by default: with `k > 0` an
+  iteration computes the products of the rows with the step once and
+  updates the residuals of the tasks of the level and the slacks of the
+  hard rows along the steps, computing them anew every `k` steps and where
+  the multipliers are read; `get_num_refresh()` counts them
+- `intWarmStart` 2 of `HQPStageSolver`: a `compute()` first tries the
+  working set and the violated tasks of the previous one shifted by one
+  stage, as in the next step of a Model Predictive Control, then by index;
+  with `intLogVerb` 1 the log gives how much of them is in the final ones,
+  by index and shifted, with 3 their rows; `warm_shifted()` says which
+  one was taken
 - `vstrInnerCfg` and `vintLevelBSCfg` of `HQPSolver`: the inner Solver of
   level `p` is taken from the `BlockSolverConfig` of the filename
   `vstrInnerCfg[ vintLevelBSCfg[ p ] ]`, that of `strInnerBSC` if there is
@@ -116,6 +127,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the search along the step of `HQPStageSolver`
+  (`HQPStageSolver::piecewise_min()`, now public) takes the breakpoints in
+  order from a heap and updates the slope across them, in O(l + j log l)
+  rather than O(j l) for l inequality tasks and j breakpoints passed, with
+  the slope computed anew on the segment found and on the previous one,
+  hence the same result as before
+
 - the violation of a nonlinear hard row `g_i( x ) = phi_i( x ) + l_i' x <=
   u_i` is relative to the scale `max{ 1 , |u_i| , |phi_i( x )| , |l_i|'
   |x| }` of the values it compares, in the separation, in `cut_rows_hold()`
@@ -126,6 +144,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   term of a lifted row is compared with its column relative to the larger
   of the two, and a row whose right-hand side is `+ infinity` is never
   violated
+
+- the Doxygen of `HQPStageSolver` gives the sources of its method, the
+  primal active-set method for convex QPs (Nocedal and Wright) and the
+  Riccati recursion of a cost-to-go and of a constraint-to-go (Laine and
+  Tomlin, Rao et al.), and says that the inequality tasks as least-squares
+  terms with the exact search along the step are our construction; that of
+  `intRelaxLower` of `HQPSolver` says why 1 is the default
+- the makefiles declare `HQPDAQPSolver` by `SMSppSOplugin` of the core:
+  wherever the objects of the module go in its shared library, each is a plugin
+  of its own, linked to DAQP, which the library of the module and the programs
+  that link it no longer are [see `lib/makefile-shared` of SMS++]
+
+- with the shared libraries `HQPDAQPSolver` is in a plugin of its own [see
+  `smspp_backend()` in `SMSppModule.cmake` of SMS++], the only binary that
+  links DAQP, which a program loads when it asks the factory for it: the
+  library of the module and the programs that link it no longer need
+  DAQP
 
 - a level of `HQPSolver` that its inner Solver ends with `kOK` while a row
   of the `HQPBlock` imposed by separation is violated (the loop of solves
@@ -143,6 +178,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compiler [see `SMSppModule.cmake` of SMS++]; CMake 3.24 or later is needed
 
 ### Fixed
+
+- the separation of `HQPBlock` takes the cut at x when that at the boundary
+  point is not finite (the search may end where the row is NaN), and a row
+  whose cut is lost for not being finite no longer counts as having all
+  its cuts in the model, so that `cut_rows_hold()` does not accept it
+  violated; before, with one cut per call such a row got no cut at all
+
+- `HQPDAQPSolver` fixes the slack of an equality row of a level solved up
+  to the primal tolerance of DAQP on either side rather than at its value
+  itself, at which, when the rows of the levels solved put x on the
+  boundary of a hard row, DAQP could find the next level infeasible by
+  rounding: so it did, with its arithmetic contracted into fused
+  multiply-adds by clang on arm64, on the hard rows of the unit test
+
+- the cut of Kelley or of Veinott of a quadratic hard row has the
+  right-hand side of its linearization with every compiler: the gradient
+  that the value of the row writes was read in the same expression, before
+  it was written where the compiler evaluates from the right (e.g., MSVC);
+  the unit test prints what differs when `HQPDAQPSolver` after changes
+  of the data and a new one on the changed data disagree
 
 - `tools/trots2nc4.py` reads a sparse matrix of zeros, which MATLAB stores
   without its data, weights 1 the maximum of a structure that gets no

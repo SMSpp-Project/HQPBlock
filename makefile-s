@@ -56,7 +56,7 @@ HQPBkLIB =
 # append DAQP flags only when it is installed
 ifneq ($(HQPBkDAQP),)
     HQPBkINC := $(HQPBkINC) $(libDAQPINC)
-    HQPBkLIB := $(HQPBkLIB) $(libDAQPLIB)
 endif
+HQPBkLIB := $(HQPBkLIB) $(HQPBkPLGLIB)
 
 ############################ End of makefile #################################
