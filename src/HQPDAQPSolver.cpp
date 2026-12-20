@@ -818,6 +818,28 @@ int HQPDAQPSolver::solve_levels( int & iters )
     break;
    }
 
+  // a row that the eliminations have made zero in z is constant there, and
+  // it holds (its slack is fixed, its bounds moved by freeze()): it is
+  // made immutable and left out of the working set, where DAQP would take
+  // it as a pivot of the factorization
+  if( work->M != d.M0 )
+   for( int j = 0 ; j < end ; ++j ) {
+    if( d.zero[ j ] || ( d.fr[ j ] != kNone ) )
+     continue;
+    const c_float * a = work->M + std::size_t( j ) * work->n;
+    const c_float * a0 = d.M0 + std::size_t( j ) * d.n0;
+    c_float s = 0 , s0 = 0;
+    for( int l = 0 ; l < work->n ; ++l )
+     s += a[ l ] * a[ l ];
+    for( int l = 0 ; l < d.n0 ; ++l )
+     s0 += a0[ l ] * a0[ l ];
+    if( s <= kDependent * kDependent * s0 ) {
+     work->sense[ j ] &= ~DAQP_ACTIVE;
+     DAQP_SET_IMMUTABLE( j );
+     d.fr[ j ] = kImplied;
+     }
+    }
+
   // the working set again, now all hard: first the rows of the levels
   // above, which are independent, then those of this level as long as
   // they are independent of them, a dependent one left out (and mutable)
@@ -1005,6 +1027,24 @@ void HQPDAQPSolver::freeze( const std::vector< int > & cand )
  work->u += p;
  work->n = nz;
  d.nfixed += p;
+
+ // the point that solves the level kept feasible for the hard rows left,
+ // their bounds moved to it where the reflections round it out of them:
+ // two of them that the eliminations make opposite at a degenerate vertex
+ // would otherwise be inconsistent by the rounding, which may exceed the
+ // primal tolerance of DAQP once it is scaled by the row
+ for( int r = 0 ; r < work->m ; ++r ) {
+  if( d.gone[ r ] || d.zero[ r ] )
+   continue;
+  const c_float * a = M + std::size_t( r ) * nz;
+  c_float v = 0;
+  for( int l = 0 ; l < nz ; ++l )
+   v += a[ l ] * work->u[ l ];
+  if( v > work->dupper[ r ] )
+   work->dupper[ r ] = v;
+  if( v < work->dlower[ r ] )
+   work->dlower[ r ] = v;
+  }
 
  }  // end( HQPDAQPSolver::freeze )
 

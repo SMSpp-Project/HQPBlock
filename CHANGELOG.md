@@ -46,8 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the hard ones are eliminated, with the coordinates they fix, by
   Householder reflections with column pivoting, those implied by the
   others left out, which keeps the working set of the next levels
-  nondegenerate; its log gives the iterations of each level and how many
-  times DAQP cycled on it
+  nondegenerate, and the bounds of the hard rows left are moved to the
+  solution of the level where the reflections round it out of them, a
+  hard row that they make zero being left out of the working set; its log
+  gives the iterations of each level and how many times DAQP cycled on it
 - `HQPBlockMod`, the physical `Modification` that an `HQPBlock` issues
   when the data of its linear rows change (`set_A()`, `set_b()`,
   `set_hard_C()`, ...), whatever its abstract representation, which may

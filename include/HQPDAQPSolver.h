@@ -153,7 +153,12 @@ namespace SMSpp_di_unipi_it
  * elimination it carries all the equality rows of the levels solved (e.g.,
  * the dynamics of a Model Predictive Control), and DAQP may cycle on it. An
  * eliminated row holds exactly in \f$ z \f$, hence its slack needs no
- * room of the primal tolerance. The hierarchical mode of DAQP [see
+ * room of the primal tolerance; the bounds of the hard rows left are moved
+ * to the solution of the level where the reflections round it out of them
+ * (at a degenerate vertex, two of them made opposite would otherwise be
+ * inconsistent by the rounding), and a hard row that they make zero, which
+ * is constant in \f$ z \f$, is left out of the working set. The
+ * hierarchical mode of DAQP [see
  *
  *   D. Arnstrom, G. Garofalo, "Prioritized constraints in
  *   optimization-based control", arXiv 2512.18458, 2025]

@@ -4393,9 +4393,9 @@ static HQPSolver * attach_daqp( HQPBlock & block ,
 
 /*--------------------------------------------------------------------------*/
 // true if s, after a compute(), has the values of the levels, up to vtol
-// relative, and the x of a new Solver of file (by default the
-// HQPDAQPSolver of daqp.txt) on a new HQPBlock out of D (generated with
-// stcc); if not, what differs is printed
+// relative, and the x, up to the largest of vtol and 1e-6, of a new Solver
+// of file (by default the HQPDAQPSolver of daqp.txt) on a new HQPBlock out
+// of D (generated with stcc); if not, what differs is printed
 
 static bool daqp_agrees( HQPSolver * s , const Data & D ,
                          Configuration * stcc = nullptr ,
@@ -4424,7 +4424,7 @@ static bool daqp_agrees( HQPSolver * s , const Data & D ,
   const auto & y = s->get_level_x( P );
   for( Index j = 0 ; j < x.size() ; ++j )
    dx = std::max( dx , std::abs( x[ j ] - y[ j ] ) );
-  ok = dx <= 1e-6;
+  ok = dx <= std::max( 1e-6 , vtol );
   }
  if( ! ok ) {
   std::cout << "  the new one: status " << sf << ", "
@@ -4517,7 +4517,7 @@ static void test_daqp( void )
 // dependent equality rows, one of which is also a multiple of the hard
 // equality row, which leave x_0 - x_1 = 1 / 2 and one degree of freedom;
 // then after a change of the right-hand sides of the equality rows, which
-// sets the workspace up anew; the values are held to 1e-5, as the one
+// sets the workspace up anew; the values and x are held to 1e-5, as the one
 // without fixes the slacks of the equality rows up to the primal tolerance
 // of DAQP, by which the next levels may move them, rather than exactly
 
