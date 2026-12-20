@@ -173,6 +173,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <iomanip>
 #include <iostream>
 #include <random>
 #include <set>
@@ -4361,7 +4362,8 @@ static HQPSolver * attach_daqp( HQPBlock & block )
 
 /*--------------------------------------------------------------------------*/
 // true if s, after a compute(), has the values of the levels and the x of
-// a new HQPDAQPSolver on a new HQPBlock out of D (generated with stcc)
+// a new HQPDAQPSolver on a new HQPBlock out of D (generated with stcc);
+// if not, what differs is printed
 
 static bool daqp_agrees( HQPSolver * s , const Data & D ,
                          Configuration * stcc = nullptr )
@@ -4370,20 +4372,38 @@ static bool daqp_agrees( HQPSolver * s , const Data & D ,
  load( block , D );
  generate( block , stcc );
  auto f = attach_daqp( block );
- bool ok = f && ( f->compute() == Solver::kOK ) &&
-           ( s->compute() == Solver::kOK ) &&
+ if( ! f )
+  return( false );
+ const int sf = f->compute();
+ const int ss = s->compute();
+ bool ok = ( sf == Solver::kOK ) && ( ss == Solver::kOK ) &&
            ( f->get_num_solved_levels() == s->get_num_solved_levels() );
  for( Index p = 0 ; ok && ( p < f->get_num_solved_levels() ) ; ++p ) {
   const double v = f->get_level_value( p );
   ok = std::abs( s->get_level_value( p ) - v ) <=
        1e-8 * std::max( 1.0 , std::abs( v ) );
   }
+ double dx = 0;
  if( ok ) {
   const Index P = f->get_num_solved_levels() - 1;
   const auto & x = f->get_level_x( P );
   const auto & y = s->get_level_x( P );
-  for( Index j = 0 ; ok && ( j < x.size() ) ; ++j )
-   ok = std::abs( x[ j ] - y[ j ] ) <= 1e-6;
+  for( Index j = 0 ; j < x.size() ; ++j )
+   dx = std::max( dx , std::abs( x[ j ] - y[ j ] ) );
+  ok = dx <= 1e-6;
+  }
+ if( ! ok ) {
+  std::cout << "  the new one: status " << sf << ", "
+            << f->get_num_solved_levels() << " levels; the changed one: "
+            << "status " << ss << ", " << s->get_num_solved_levels()
+            << " levels; values";
+  const Index P = std::min( f->get_num_solved_levels() ,
+                            s->get_num_solved_levels() );
+  std::cout << std::setprecision( 17 );
+  for( Index p = 0 ; p < P ; ++p )
+   std::cout << " " << f->get_level_value( p ) << " vs "
+             << s->get_level_value( p );
+  std::cout << std::setprecision( 6 ) << "; |x - y| " << dx << std::endl;
   }
  block.unregister_Solvers( true );
  return( ok );

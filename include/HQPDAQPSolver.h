@@ -122,15 +122,18 @@ namespace SMSpp_di_unipi_it
  * of an equality row only on the side that the row violates, i.e., \f$ 0
  * \leq v_i \leq v^*_i \f$, so that the next levels may still reduce it and
  * solve a relaxed hierarchy, while here both bounds of the row go to its
- * value, i.e., \f$ v_i = v^*_i \f$, exactly as in an HQPSolver; this also
- * keeps the equality rows of the hard rows and of the levels solved as
- * equalities in the working set.
+ * value, i.e., \f$ v_i = v^*_i \f$, as in an HQPSolver, up to the primal
+ * tolerance of DAQP on either side: with the bounds at the value itself,
+ * the rows of the levels solved that put \f$ x \f$ on the boundary of a
+ * hard row may make DAQP find the next level infeasible by rounding (e.g.,
+ * with its arithmetic contracted into fused multiply-adds, as clang does
+ * by default where the processor has them).
  *
  * compute() throws std::invalid_argument if the Block is not an HQPBlock
  * (e.g., an HQPDistBlock), if it has nonlinear hard rows or rows in its
  * group "link", if intProxCenter == 1, since the regularization of DAQP has
  * the same center at all the levels, or if dblSlackTol or dblSlackRelTol is
- * not 0, since DAQP fixes the slacks of a level exactly at their values;
+ * not 0, since DAQP fixes the slacks of a level at their values;
  * the other parameters of HQPSolver that are about its inner Solvers
  * (strInnerBSC, vstrInnerCfg, vintLevelBSCfg, intOneInner, intLevelScale)
  * are ignored, and no inner Solver is ever created. */
