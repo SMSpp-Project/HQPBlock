@@ -454,6 +454,8 @@ class HQPBlock : public HQPLevelBlock
  virtual ~HQPBlock() { guts_of_destructor(); }
 
 /*-------------------------- OTHER INITIALIZATIONS -------------------------*/
+ using HQPLevelBlock::load;  // restore the hidden overloaded methods
+
  /// loads the HQPBlock out of the data of its levels
  /** Loads the HQPBlock out of the number \p n of variables and of the data
   * of the levels, all the vectors having one element for each level (their
