@@ -472,6 +472,10 @@ class HQPStageSolver : public Solver
  void set_Block( Block * block ) override;
 
  /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ using Solver::set_par;  // restore the hidden overloaded methods
+ using Solver::get_int_par;
+ using Solver::get_dbl_par;
+
  /// sets the int parameters of HQPStageSolver
  /** Sets the int parameters specific of HQPStageSolver:
   *

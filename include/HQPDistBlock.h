@@ -196,6 +196,8 @@ class HQPDistBlock : public HQPLevelBlock
  virtual ~HQPDistBlock() { guts_of_destructor(); }
 
 /*-------------------------- OTHER INITIALIZATIONS -------------------------*/
+ using HQPLevelBlock::load;  // restore the hidden overloaded methods
+
  /// loads the HQPDistBlock out of a centralized hierarchy and the owners
  /** Loads the HQPDistBlock out of the data of the centralized hierarchy in
   * \p central (which is copied, and whose abstract representation, if any,

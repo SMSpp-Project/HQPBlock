@@ -179,6 +179,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `HQPSolver`, `HQPDAQPSolver` and `HQPStageSolver` keep in view all the
+  `set_par()` and `get_*_par()` of their base, by index and by name, which
+  those they redefine hid when the class is the static type of the call
+  (e.g., `set_par( "intMaxIter" , 5 )` did not compile); `HQPBlock` and
+  `HQPDistBlock` keep in view `Block::load( const std::string & , char )`,
+  which their `load()` from memory hid
+
 - the separation of `HQPBlock` takes the cut at x when that at the boundary
   point is not finite (the search may end where the row is NaN), and a row
   whose cut is lost for not being finite no longer counts as having all
