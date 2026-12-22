@@ -1419,12 +1419,18 @@ int HQPStageSolver::compute( bool changedvars )
  // solved by a feasible point, the first iteration starts there with its
  // solution, and with the solution itself if it violates the same tasks;
  // the rows active at z are not in it, since z is left: they are those of
- // another point, and with the previous working set they may meet nowhere
+ // another point, and with the previous working set they may meet nowhere;
+ // nor is a solution whose objective is above that of a feasible z
  bool reuse = false;
  const bool prev = ( f_ws_level == f_p );
  if( f_warm_start && prev ) {
   const double inc0 = f_incons;
   double incw = 0;
+  const double phi_z = start_violated ? 0 : level_objective( z );
+  auto no_worse = [ & ]( const Vec & x ) {
+   return( start_violated || ( level_objective( x ) <=
+			       phi_z + 1e-12 * ( 1 + std::abs( phi_z ) ) ) );
+   };
   for( int sh = ( f_warm_start == 2 ) ; sh >= 0 ; --sh ) {
    std::vector< char > wtry( v_hard.size() , 0 );
    for( Index t = 0 ; t < v_hard.size() ; ++t )
@@ -1454,6 +1460,13 @@ int HQPStageSolver::compute( bool changedvars )
     }
    incw = std::max( incw , f_incons );
    if( ( f_incons <= incons_tol ) && ( ! infeasible( zbar , wtry ) ) ) {
+    if( ! no_worse( zbar ) ) {
+     if( f_log && ( f_verb > 1 ) )
+      *f_log << "HQPStageSolver: level " << f_p << " warm start"
+	     << ( sh ? " shifted" : "" ) << " above the starting point"
+	     << std::endl;
+     continue;
+     }
     z = zbar;
     work = std::move( wtry );
     f_warm = true;

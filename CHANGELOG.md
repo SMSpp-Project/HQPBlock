@@ -134,6 +134,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the warm start of `HQPStageSolver` (`intWarmStart` 1 and 2, also
+  repaired by `intWarmRepair`) is left if the objective of the level at
+  its solution is above that at the starting point (by more than 1e-12
+  relative), unless the starting point violates some row: the rows of the
+  previous working set that keep it above are not active at the optimum,
+  and each one costs a step and a subproblem to leave the working set;
+  e.g., on a level whose tasks hold at the solution of the level before,
+  the center of the regularization, which then solves it, so that the step
+  `radial8_N010_s041` of the radial Model Predictive Control reached from
+  `radial8_N010_s040` takes 40 iterations rather than 56 (39 from
+  scratch), and 8 rather than 24 with `intWarmRepair` 1; the unit test
+  also solves each pair of consecutive steps from scratch, and this pair
+  too
 - the search along the step of `HQPStageSolver`
   (`HQPStageSolver::piecewise_min()`, now public) takes the breakpoints in
   order from a heap and updates the slope across them, in O(l + j log l)

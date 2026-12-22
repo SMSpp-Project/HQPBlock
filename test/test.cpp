@@ -166,8 +166,10 @@
  *   per level), and on each pair of consecutive steps of the same run (the
  *   second one reached by Modification of the HQPBlock of the first one),
  *   with the warm start by index, shifted by one stage, with the residuals
- *   updated and with the warm start repaired once (intWarmRepair 1), whose
- *   iterations are printed.
+ *   updated, with the warm start repaired once (intWarmRepair 1) and from
+ *   scratch (intWarmStart 0), whose iterations are printed, the repaired
+ *   one taking no more than the one from scratch but for the solves of its
+ *   attempts (2 per level).
  *
  * The HQPSolver with the inner Solvers of other modules is tested by the
  * suite HQPBlock of the system tests of SMS++.
@@ -3015,8 +3017,11 @@ static void test_file( const std::string & file )
 // the step of the file next after the step of the file first, reached by
 // Modification of the HQPBlock of first (the data of each level), with
 // the warm start by index, shifted by one stage, with the residuals
-// updated along the steps and with the warm start repaired once, against
-// the solution that next carries
+// updated along the steps, with the warm start repaired once and from
+// scratch, against the solution that next carries; the repaired one takes
+// no more iterations than the one from scratch but for the solves of its
+// attempts, at most 2 per level: a warm start that is infeasible or
+// above the starting point is left
 
 static void test_steps( const std::string & first , const std::string & next )
 {
@@ -3032,8 +3037,10 @@ static void test_steps( const std::string & first , const std::string & next )
 
  std::cout << " " << std::filesystem::path( first ).stem().string() << " -> "
 	   << std::filesystem::path( next ).stem().string()
-	   << ": iterations by index, shifted, residuals updated, repaired";
- for( int mode = 0 ; mode < 4 ; ++mode ) {
+	   << ": iterations by index, shifted, residuals updated, repaired, "
+	   << "from scratch";
+ long rep = 0 , cold = 0;
+ for( int mode = 0 ; mode < 5 ; ++mode ) {
   auto block = dynamic_cast< HQPBlock * >( Block::deserialize( first ) );
   if( ! block ) {
    std::cout << " -> KO" << std::endl;
@@ -3042,8 +3049,8 @@ static void test_steps( const std::string & first , const std::string & next )
    return;
    }
   {
-   Cascade cs( *block , mode == 1 ? 2 : 1 , mode == 2 ? 50 : 0 ,
-	       mode == 3 ? 1 : 0 );
+   Cascade cs( *block , mode == 1 ? 2 : ( mode == 4 ? 0 : 1 ) ,
+	       mode == 2 ? 50 : 0 , mode == 3 ? 1 : 0 );
    cs.run();
    for( Index p = 0 ; p < cur->get_num_levels() ; ++p ) {
     const Index e = cur->get_eq_start( p ) , i = cur->get_ineq_start( p );
@@ -3060,9 +3067,14 @@ static void test_steps( const std::string & first , const std::string & next )
    CHECK( cs.status == Solver::kOK );
    CHECK( values_are( val , ref , 1e-5 ) );
    std::cout << ( mode ? ", " : " " ) << cs.iter;
+   if( mode == 3 )
+    rep = cs.iter;
+   if( mode == 4 )
+    cold = cs.iter;
    }
   delete block;
   }
+ CHECK( rep <= cold + long( 2 * cur->get_num_levels() ) );
  std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
  delete cur;
  }

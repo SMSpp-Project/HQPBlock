@@ -177,7 +177,14 @@ namespace SMSpp_di_unipi_it
  * before the starting point is taken (the rows that the solution violates
  * are those that a step towards it would meet). With intWarmStart == 2
  * only the attempt by index is repaired: the shifted one is taken only if
- * it needs no repair.
+ * it needs no repair. A feasible solution of either attempt is not taken
+ * if its objective is above that of the starting point (by more than
+ * 1e-12 relative), unless the starting point violates some row: the method
+ * only descends, and the rows of a working set that keeps it above are not
+ * active at the optimum, each costing a step and a subproblem to leave the
+ * working set (e.g., a level whose tasks hold at the starting point, the
+ * solution of the level before and the center of the regularization in a
+ * cascade, which is then the solution of the level too).
  *
  * The data are read through the methods of the HQPBlock (the matrices, the
  * right-hand sides, the weights, the regularization and its center, the
@@ -502,7 +509,10 @@ class HQPStageSolver : public Solver
   *   \mathcal{W} \cap \mathcal{W}' | / | \mathcal{W} \cup \mathcal{W}' | \f$
   *   ("same" the previous one \f$ \mathcal{W}' \f$ by index, "shifted" by
   *   the shift above, "moved" by the shift alone, without the rows that keep
-  *   their own state); the other values are rejected;
+  *   their own state); with 1 and 2, the solution of an attempt is taken
+  *   if it satisfies all the rows and its objective is not above that of
+  *   the starting point (with intLogVerb >= 2 the log says when it is);
+  *   the other values are rejected;
   *
   * - intIncremental [1]: 0, each subproblem runs the recursion of StageEQP
   *   over all the stages; 1, only the stages whose data differ from those
@@ -543,8 +553,10 @@ class HQPStageSolver : public Solver
   *   is rejected; \f$ k > 0 \f$, the rows that it violates enter the
   *   working set and the subproblem is solved again, up to \f$ k \f$
   *   times, the attempt by index only with intWarmStart == 2 [see the
-  *   general notes]; each solve counts as an iteration, and with
-  *   intLogVerb >= 1 the log says how many were taken;
+  *   general notes], the repaired solution being taken under the same
+  *   test of its objective as that of intWarmStart; each solve counts as
+  *   an iteration, and with intLogVerb >= 1 the log says how many were
+  *   taken;
   *
   * - intMaxIter [10000]: the maximum number of subproblems solved by a
   *   compute(), after which it stops with kStopIter;
