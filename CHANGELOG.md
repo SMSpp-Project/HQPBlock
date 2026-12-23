@@ -76,6 +76,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   updates the residuals of the tasks of the level and the slacks of the
   hard rows along the steps, computing them anew every `k` steps and where
   the multipliers are read; `get_num_refresh()` counts them
+- `intWarmRepair` of `HQPStageSolver`, 0 by default: with `k > 0`, if the
+  solution of the subproblem of the previous working set violates some
+  rows, these enter it and the subproblem is solved again, up to `k`
+  times, rather than the warm start being rejected (with `intWarmStart` 2,
+  the attempt by index only); `warm_repaired()` says how many times, e.g.,
+  a step of the radial Model Predictive Control with the horizon 10 takes
+  11 iterations rather than 56
 - `intWarmStart` 2 of `HQPStageSolver`: a `compute()` first tries the
   working set and the violated tasks of the previous one shifted by one
   stage, as in the next step of a Model Predictive Control, then by index;
@@ -220,6 +227,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upper bound of the latter, which is not that value for a Solver that
   only bounds it (e.g., a `LagrangianDualSolver`, whose levels were then
   not scaled)
+
+- the warm start of `HQPStageSolver` solves the subproblem of the previous
+  working set and of the equality rows alone, rather than with the rows
+  active at the starting point too, which are those of a point that is left
+  and with the others may meet at no point: the warm start was then always
+  rejected, e.g., a step of a Model Predictive Control of 8 robots solved
+  again from its own working set took 693 iterations at level 4 instead
+  of 1
 
 ## [0.2.0] - 2026-11-16
 
