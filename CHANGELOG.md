@@ -186,6 +186,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the separation of a lifted sum-exp or quadratic row takes the cut of a
+  term at its value when the one at the room that the linear row leaves
+  the term does not cut the point off: with that room far below the value
+  of the term, the cut was where the term is flat, the same at each pass,
+  and the separation stopped with the point still violating the row (the
+  lifted formulation of the conic hierarchy of `batch-qcqp` with DAQP, its
+  level 0 at 6.89 rather than 9.82 and level 1 infeasible)
 - `HQPSolver`, `HQPDAQPSolver` and `HQPStageSolver` keep in view all the
   `set_par()` and `get_*_par()` of their base, by index and by name, which
   those they redefine hid when the class is the static type of the call

@@ -1565,7 +1565,21 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
 
      LinearFunction::v_coeff_pair cf;
      double rhs = 0 , scale = 1 , alpha = 0;
-     if( ! term_cut( k , i , t , pt , cf , rhs , scale , alpha ) ) {
+     bool ok = term_cut( k , i , t , pt , cf , rhs , scale , alpha );
+
+     // the cut at the room of the term, when it does not cut the point off
+     // (a room B far below the value f of the term puts it where the term
+     // is flat), gives way to that at z, which does
+     if( ok && ( pt != z ) && ( k != kPNormRow ) ) {
+      double act = - rhs;
+      for( const auto & c : cf )
+       act += c.second * c.first->get_value();
+      if( ! ( act > tol ) ) {
+       pt = z;
+       ok = term_cut( k , i , t , pt , cf , rhs , scale , alpha );
+       }
+      }
+     if( ! ok ) {
       lost = true;
       continue;
       }

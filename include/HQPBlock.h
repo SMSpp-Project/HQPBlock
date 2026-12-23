@@ -874,10 +874,12 @@ class HQPBlock : public HQPLevelBlock
   * point (\f$ c_{ik} e^{\bar{z}} \leq B \f$, \f$ ( Q_i )_{jj} \bar{x}_j^2 /
   * 2 \leq B \f$, if \f$ B > 0 \f$): the cut still separates the point,
   * since its column is at most \f$ B \f$, and its coefficients stay
-  * bounded. The cuts of the terms do not depend on \f$ u_i \f$, \f$ l_i
-  * \f$ or \f$ c_i \f$, and they are linear in \f$ b_{ik} \f$, so that they
-  * survive all the changes of the data [see set_hard_se() and the
-  * others].
+  * bounded; if it does not by more than the tolerance (a room \f$ B \f$
+  * far below the value of the term puts \f$ \bar{z} \f$ where the term
+  * is flat), the cut is taken at \f$ z \f$ instead. The cuts of the terms
+  * do not depend on \f$ u_i \f$, \f$ l_i \f$ or \f$ c_i \f$, and they are
+  * linear in \f$ b_{ik} \f$, so that they survive all the changes of the
+  * data [see set_hard_se() and the others].
   *
   * The parameters come from \p dycc or, if it is not one of the following,
   * from the dynamic_constraints Configuration of the BlockConfig: a
