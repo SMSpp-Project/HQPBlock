@@ -1,0 +1,22 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - dynamic-cover-part.txt  - - - - - - - - - - - - -
+#
+# The parameters of the separation of dynamic-cover.txt, with the cuts of
+# the terms covering 90% of the excess of the terms of their row.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<std::vector<double>>  # exact type
+
+6     # the number of elements in the vector
+0.5   # the relative tolerance of a violation of a nonlinear row
+0     # the cuts at the current point
+0     # all the cuts of a row at each call
+0     # the cuts never removed
+0.5   # the relative tolerance of a violation of a lazy row
+0.9   # the cuts of the terms cover 90% of the excess of their row
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - END dynamic-cover-part.txt  - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

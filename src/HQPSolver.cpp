@@ -493,6 +493,8 @@ int HQPSolver::compute( bool changedvars )
      *f_log << " passes " << hq->get_num_separations() - sep0 << " lazy "
             << hq->get_lazy_rows().size() << " cuts "
             << hq->get_cut_rows().size();
+    if( hq && hq->has_implied() )
+     *f_log << " implied " << hq->get_implied_rows().size();
     const std::chrono::duration< double > t =
      std::chrono::steady_clock::now() - start;
     *f_log << " time " << t.count() << std::endl;

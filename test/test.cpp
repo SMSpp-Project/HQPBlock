@@ -4471,6 +4471,238 @@ static bool cuts_valid( const HQPBlock & block ,
  }
 
 /*--------------------------------------------------------------------------*/
+// true if each implied row of block holds at each point of a grid where all
+// the sum-exp and p-norm hard rows hold
+
+static bool implied_rows_valid( const HQPBlock & block )
+{
+ const auto & h = block.get_hard_rows();
+ for( int a = -30 ; a <= 30 ; a += 2 )
+  for( int b = -30 ; b <= 30 ; b += 2 ) {
+   const Vec x( { a / 10.0 , b / 10.0 } );
+   bool in = true;
+   for( Index i = 0 ; in && ( i < h.se.size() ) ; ++i )
+    in = ( block.hard_row_value( HQPBlock::kSumExpRow , i , x ) <=
+           h.se[ i ] );
+   for( Index i = 0 ; in && ( i < h.pn.size() ) ; ++i )
+    in = ( block.hard_row_value( HQPBlock::kPNormRow , i , x ) <=
+           h.pn[ i ] );
+   if( ! in )
+    continue;
+   for( const auto & r : block.get_implied_rows() )
+    if( cut_slack( block , r , x ) > 1e-9 * ( 1 + std::abs( r.get_rhs() ) ) )
+     return( false );
+   }
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the implied row of block with coefficients a, nullptr if none
+
+static const FRowConstraint * implied_with( const HQPBlock & block ,
+                                            const Vec & a )
+{
+ for( const auto & r : block.get_implied_rows() )
+  if( cut_coefficients( block , r ) == a )
+   return( & r );
+ return( nullptr );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the implied rows of the terms: none where the rows hold, those of the
+// violated terms only, each once, valid, shifted or removed by the setters
+
+static void test_implied_rows( void )
+{
+ std::cout << "the implied rows of the terms" << std::endl;
+ int e0 = errors;
+ const Data D = cut_data();
+ const Vec x0( { 0 , 0 } ) , xv( { 3 , 2 } );
+ auto stcc = Configuration::deserialize( "static-implied.txt" );
+ auto all = Configuration::deserialize( "dynamic-all.txt" );
+
+ // none at a point where the rows hold
+ HQPBlock block;
+ load( block , D );
+ generate( block , stcc );
+ CHECK( block.has_implied() && block.get_implied_rows().empty() );
+ CHECK( block.get_dynamic_constraint< FRowConstraint >( "hard_implied" ) ==
+        & block.get_implied_rows() );
+ set_point( block , x0 );
+ block.generate_dynamic_constraints( all );
+ CHECK( block.get_implied_rows().empty() );
+
+ // at ( 3 , 2 ): term 1 of the sum-exp row 0 (a tangent, l = ( 0 , 1 )),
+ // the one term of the sum-exp row 1, x_0 + x_1 <= log 3, term 0 of the
+ // p-norm rows 1, 2 x_0 - x_1 + 0.5 <= 1 divided by 2, and 2, x_0 <= 2;
+ // each one cuts the point off and holds where the rows do
+ set_point( block , xv );
+ block.generate_dynamic_constraints( all );
+ CHECK( block.get_implied_rows().size() == 4 );
+ for( const auto & r : block.get_implied_rows() )
+  CHECK( cut_slack( block , r , xv ) > 0 );
+ CHECK( implied_rows_valid( block ) );
+ {
+  const auto r1 = implied_with( block , { 1 , 1 } );
+  const auto r2 = implied_with( block , { 1 , -0.5 } );
+  const auto r3 = implied_with( block , { 1 , 0 } );
+  CHECK( r1 && ( std::abs( r1->get_rhs() - std::log( 3.0 ) ) <= 1e-12 ) );
+  CHECK( r2 && ( std::abs( r2->get_rhs() - 0.25 ) <= 1e-12 ) );
+  CHECK( r3 && ( r3->get_rhs() == 2 ) );
+  // the tangent: ( 0 , 2 + 1 / 8 ) x <= log 8 + 2 / 8 + 0.5 - log 2,
+  // divided by 2.125
+  const auto r0 = implied_with( block , { 0 , 1 } );
+  CHECK( r0 && ( std::abs( r0->get_rhs() -
+                           ( std::log( 4.0 ) + 0.75 ) / 2.125 ) <= 1e-12 ) );
+  }
+ // nothing twice, and the rule of the separation holds
+ block.generate_dynamic_constraints( all );
+ CHECK( block.get_implied_rows().size() == 4 );
+ CHECK( block.cut_rows_hold( all ) );
+ std::cout << " the implied rows of the violated terms"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ // the changes of the data: u of the sum-exp row 0 removes its tangent,
+ // u and b of the sum-exp row 1 and b of the p-norm row 2 shift theirs,
+ // l of the p-norm row 2 and of the sum-exp row 1 removes theirs
+ e0 = errors;
+ {
+  auto s = new FakeSolver();
+  block.register_Solver( s );
+  block.set_hard_se( { 11 , 3 } );
+  CHECK( block.get_implied_rows().size() == 3 );
+  block.set_hard_se( { 11 , 5 } );
+  block.set_hard_SEb( { { 0.1 , -0.5 } , { 0.4 } } );
+  block.set_hard_PNb( { { 0 , 1 , -1 } , { 0.5 } , { 0.1 , 0 } } );
+  CHECK( block.get_implied_rows().size() == 3 );
+  const auto r1 = implied_with( block , { 1 , 1 } );
+  const auto r3 = implied_with( block , { 1 , 0 } );
+  CHECK( r1 && ( std::abs( r1->get_rhs() - std::log( 5.0 ) + 0.4 ) <=
+                 1e-12 ) );
+  CHECK( r3 && ( std::abs( r3->get_rhs() - 1.9 ) <= 1e-12 ) );
+  CHECK( implied_rows_valid( block ) );
+  Mat L = D.hPNl;
+  L( 2 , 1 ) = 0.5;
+  block.set_hard_PNl( sparse( L ) );
+  CHECK( ( block.get_implied_rows().size() == 2 ) &&
+         ( ! implied_with( block , { 1 , 0 } ) ) );
+  Mat M = D.hSEl;
+  M( 1 , 0 ) = 0.5;
+  block.set_hard_SEl( sparse( M ) );
+  CHECK( ( block.get_implied_rows().size() == 1 ) &&
+         ( ! implied_with( block , { 1 , 1 } ) ) );
+  CHECK( implied_rows_valid( block ) );
+  block.unregister_Solver( s );
+  delete s;
+  }
+ std::cout << " the implied rows after the changes of the data"
+           << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ delete all;
+ delete stcc;
+ }
+
+/*--------------------------------------------------------------------------*/
+// 2 columns, 2 levels: level 0 the inequality rows 2 ( x_0 - 0.5 ) <= 0
+// (weight 2) and - x_1 <= 0, level 1 x_0 + x_1 = 0
+
+static Data tol_form_data( void )
+{
+ Data D;
+ D.n = 2;
+ Mat C0( 2 , 2 ) , A1( 1 , 2 );
+ C0 << 1 , 0 ,
+       0 , -1;
+ A1 << 1 , 1;
+ D.A = { Mat( 0 , 2 ) , A1 };
+ D.b = { {} , { 0 } };
+ D.C = { C0 , Mat( 0 , 2 ) };
+ D.d = { { 0.5 , 0 } , {} };
+ D.wi = { { 2 , 1 } , {} };
+ return( D );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the slacks that next_level() fixes by the forms of the rows, the setter
+// and the netCDF format of the forms
+
+static void test_tol_forms( void )
+{
+ std::cout << "the forms of the margins of the inequality rows"
+           << std::endl;
+ const int e0 = errors;
+ const Data D = tol_form_data();
+ const double tau = 1e-5 , delta = 0.03;
+
+ // at ( 1.5 , -1 ), w* = ( 2 , 1 ); form 0 by default, then forms 2 and 1
+ for( int h = 0 ; h < 2 ; ++h ) {
+  HQPBlock block;
+  load( block , D );
+  if( h )
+   block.set_ineq_tol_form( { 2 , 1 } );
+  generate( block );
+  block.reset_levels();
+  auto & x = x_of( block );
+  x[ 0 ].set_value( 1.5 );
+  x[ 1 ].set_value( -1 );
+  block.next_level( tau , eModBlck , delta );
+  const double w0 = block.get_w()[ 0 ].get_value();
+  const double w1 = block.get_w()[ 1 ].get_value();
+  if( h ) {
+   // t_0 = x_0 at most 1.5 + 0.03 * 1.5, and log t_1 at most log( 1.03 )
+   // above its value
+   CHECK( std::abs( w0 - ( 2 + delta * 2 * 1.5 + tau ) ) <= 1e-15 );
+   CHECK( std::abs( w1 - ( 1 + std::log( 1 + delta ) + tau ) ) <= 1e-15 );
+   }
+  else {
+   CHECK( std::abs( w0 - ( ( 1 + delta ) * 2 + tau ) ) <= 1e-15 );
+   CHECK( std::abs( w1 - ( ( 1 + delta ) * 1 + tau ) ) <= 1e-15 );
+   }
+  }
+
+ // a row that holds is fixed at tau in all the forms, and with delta = 0
+ // the forms are the same
+ for( int f = 0 ; f < 3 ; ++f ) {
+  CHECK( HQPBlock::fixed_slack( 0 , tau , delta , f , 2 , 0.5 ) == tau );
+  CHECK( HQPBlock::fixed_slack( 2 , tau , 0 , f , 2 , 0.5 ) == 2 + tau );
+  }
+
+ // the setter refuses a wrong size or form, all 0 is no form
+ {
+  HQPBlock block;
+  load( block , D );
+  CHECK( throws< std::invalid_argument >( [ & ]() {
+   block.set_ineq_tol_form( { 1 } ); } ) );
+  CHECK( throws< std::invalid_argument >( [ & ]() {
+   block.set_ineq_tol_form( { 0 , 3 } ); } ) );
+  block.set_ineq_tol_form( { 0 , 0 } );
+  CHECK( block.get_ineq_tol_form().empty() );
+  }
+
+ // the netCDF round trip keeps the forms, a form 3 is refused
+ {
+  HQPBlock block;
+  load( block , D );
+  block.set_ineq_tol_form( { 2 , 1 } );
+  const auto file = ( std::filesystem::temp_directory_path() /
+                      "HQPBlock_unit_test_forms.nc4" ).string();
+  block.serialize( file , eBlockFile );
+  auto back = dynamic_cast< HQPBlock * >( Block::deserialize( file ) );
+  std::filesystem::remove( file );
+  CHECK( back && ( back->get_ineq_tol_form() ==
+                   std::vector< unsigned char >( { 2 , 1 } ) ) );
+  delete back;
+  }
+ refused( "a form 3" , D , []( netCDF::NcGroup & g ) {
+  const signed char f[] = { 3 , 0 };
+  g.addVar( "IneqTolForm" , netCDF::NcByte() ,
+            g.getDim( "NumIneqRows" ) ).putVar( f );
+  } );
+
+ std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
 // the lazy linear hard inequality rows: none in the model at first, the
 // most violated one at each separation, none twice, all checked on the
 // data by is_feasible(), all removed when their data change
@@ -5344,6 +5576,64 @@ static bool lifted_cuts_valid( const HQPBlock & block )
  }
 
 /*--------------------------------------------------------------------------*/
+// true if some cut of block has the auxiliary column j
+
+static bool cut_on_aux( const HQPBlock & block , Index j )
+{
+ const auto * a = & block.get_lift_vars()[ j ];
+ for( const auto & c : block.get_cut_rows() ) {
+  const auto lf = static_cast< const LinearFunction * >( c.get_function() );
+  for( const auto & vc : lf->get_v_var() )
+   if( vc.first == a )
+    return( true );
+  }
+ return( false );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the cuts of the terms of a lifted row cover the fraction theta of the
+// excess of its terms, beyond those violated beyond the tolerance
+
+static void test_cover( void )
+{
+ std::cout << "the cuts of the terms covering the excess" << std::endl;
+ const int e0 = errors;
+ const Data D = cut_data();
+ const Vec xv( { 3 , 2 } );
+ auto stcc = Configuration::deserialize( "static-cuts.txt" );
+ auto stvv = Configuration::deserialize( "static-lift.txt" );
+
+ // at ( 3 , 2 ), the terms of the lifted sum-exp row 0 are 1.502 and
+ // 66.23; their columns 0.502 and 10 below leave both terms below the
+ // tolerance 0.5 relative to them, the second, the most violated, is cut
+ // always, and the first only if the cuts must cover more than 10 /
+ // 10.502 of the excess
+ for( int h = 0 ; h < 2 ; ++h ) {
+  auto dycc = Configuration::deserialize( h ? "dynamic-cover-part.txt" :
+                                              "dynamic-cover.txt" );
+  HQPBlock lb;
+  load( lb , D );
+  lb.generate_abstract_variables( stvv );
+  lb.generate_abstract_constraints( stcc );
+  lb.generate_objective();
+  set_point( lb , xv );
+  Vec a = exact_aux( lb , xv );
+  const Index f = lb.get_lift_first( HQPBlock::kSumExpRow , 0 );
+  a[ f ] -= 0.502;
+  a[ f + 1 ] -= 10;
+  set_aux( lb , a );
+  lb.generate_dynamic_constraints( dycc );
+  CHECK( cut_on_aux( lb , f + 1 ) );
+  CHECK( cut_on_aux( lb , f ) == ( h == 0 ) );
+  delete dycc;
+  }
+
+ delete stvv;
+ delete stcc;
+ std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
 // the inner Solver of cut-stop.txt: each level is solved at point
 
 class PointSolver : public Solver
@@ -6120,6 +6410,9 @@ int main( int argc , char ** argv )
  test_lifted_cuts();
  test_cone_rows();
  test_lazy_rows();
+ test_implied_rows();
+ test_cover();
+ test_tol_forms();
  test_relative_violation();
  test_hard_setters();
  test_reg_weights();

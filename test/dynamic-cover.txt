@@ -1,0 +1,25 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - dynamic-cover.txt - - - - - - - - - - - - - - -
+#
+# The parameters of the separation of the cuts of the nonlinear hard rows
+# of an HQPBlock [see HQPBlock::generate_dynamic_constraints()], which the
+# unit test passes to it: a term violated by less than the tolerance is
+# also cut if the more violated ones of its row do not cover 99% of the
+# excess of the terms of the row.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<std::vector<double>>  # exact type
+
+6     # the number of elements in the vector
+0.5   # the relative tolerance of a violation of a nonlinear row
+0     # the cuts at the current point
+0     # all the cuts of a row at each call
+0     # the cuts never removed
+0.5   # the relative tolerance of a violation of a lazy row
+0.99  # the cuts of the terms cover 99% of the excess of their row
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - END dynamic-cover.txt - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

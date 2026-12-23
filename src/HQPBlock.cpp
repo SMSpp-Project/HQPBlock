@@ -250,6 +250,17 @@ double abs_row_dot( const SpMat & M , Eigen::Index i , const Vec_double & x )
  }
 
 /*--------------------------------------------------------------------------*/
+// true if the row i of M has no nonzero, explicit zeros apart
+
+bool zero_row( const SpMat & M , Eigen::Index i )
+{
+ for( SpMat::InnerIterator it( M , i ) ; it ; ++it )
+  if( it.value() != 0 )
+   return( false );
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
 // the scale max{ 1 , | s_1 | , ... } of a hard row whose violation is
 // computed from the values s_h [see HQPBlock::hard_row_violation()]
 
@@ -466,16 +477,18 @@ bool extract_pair( Configuration * c , double & tol , int & bits )
 /*--------------------------------------------------------------------------*/
 // the parameters of the cuts in the Configuration c, as extract_pair() or a
 // SimpleConfiguration< std::vector< double > >, which also gives the most
-// cuts q of a row at a call, the age a of removal and the tolerance ltol of
-// the lazy rows [see HQPBlock::generate_dynamic_constraints()]; false if c
-// is none of them, std::invalid_argument naming the method who if q and a
-// are not non-negative integers or ltol is negative; ltol is tol if c does
-// not give it
+// cuts q of a row at a call, the age a of removal, the tolerance ltol of
+// the lazy rows and the fraction theta of the excess of the terms covered
+// [see HQPBlock::generate_dynamic_constraints()]; false if c is none of
+// them, std::invalid_argument naming the method who if q and a are not
+// non-negative integers, ltol is negative or theta is not in [ 0 , 1 ];
+// ltol is tol and theta is 0 if c does not give them
 
 bool extract_cuts( Configuration * c , double & tol , int & bits ,
                    std::size_t & q , std::size_t & age , double & ltol ,
-                   const char * who )
+                   double & theta , const char * who )
 {
+ theta = 0;
  if( extract_pair( c , tol , bits ) ) {
   ltol = tol;
   return( true );
@@ -506,6 +519,11 @@ bool extract_cuts( Configuration * c , double & tol , int & bits ,
   if( ! ( v[ 4 ] >= 0 ) )
    throw( bad( "the tolerance of the lazy rows is negative" ) );
   ltol = v[ 4 ];
+  }
+ if( v.size() > 5 ) {
+  if( ! ( ( v[ 5 ] >= 0 ) && ( v[ 5 ] <= 1 ) ) )
+   throw( bad( "the fraction of the excess is not in [ 0 , 1 ]" ) );
+  theta = v[ 5 ];
   }
  return( true );
  }
@@ -843,6 +861,7 @@ void HQPBlock::guts_of_load( Index n , std::vector< SparseMatrix > && A ,
  v_d.clear();
  v_we.clear();
  v_wi.clear();
+ v_tol_form.clear();
  for( Index p = 0 ; p < P ; ++p ) {
   A[ p ].makeCompressed();
   C[ p ].makeCompressed();
@@ -972,10 +991,22 @@ void HQPBlock::deserialize( const netCDF::NcGroup & group )
    }
   }
 
+ // the forms of the margins of the inequality rows
+ std::size_t nin = 0;
+ ::deserialize_dim( group , "NumIneqRows" , nin );
+ std::vector< unsigned int > tf;
+ if( nin )
+  ::deserialize( group , "IneqTolForm" , nin , tf , true );
+
  // the NBModification is issued by Block::deserialize()
  guts_of_load( n , std::move( A ) , std::move( b ) , std::move( C ) ,
 	       std::move( d ) , std::move( we ) , std::move( wi ) , eps ,
 	       std::move( rw ) , std::move( st ) , std::move( hard ) );
+ for( auto f : tf )
+  if( f > 2 )
+   throw( std::invalid_argument( "HQPBlock::deserialize: an IneqTolForm "
+                                 "is not 0, 1 or 2" ) );
+ set_ineq_tol_form( std::vector< unsigned char >( tf.begin() , tf.end() ) );
 
  // whoever is listening has to find the abstract representation there
  if( anyone_there() ) {
@@ -999,6 +1030,11 @@ void HQPBlock::serialize( netCDF::NcGroup & group ) const
 
  write_rows( group , "Eq" , & dl , v_A , v_b , v_we );
  write_rows( group , "Ineq" , & dl , v_C , v_d , v_wi );
+ if( ! v_tol_form.empty() ) {
+  std::vector< signed char > tf( v_tol_form.begin() , v_tol_form.end() );
+  group.addVar( "IneqTolForm" , netCDF::NcByte() ,
+                group.getDim( "NumIneqRows" ) ).putVar( tf.data() );
+  }
  write_rows( group , "HardEq" , nullptr , { f_hard.A } , f_hard.b , {} );
  write_rows( group , "HardIneq" , nullptr , { f_hard.C } , f_hard.d , {} );
  write_rows( group , "HardQuad" , nullptr , { f_hard.Cq } , f_hard.eq , {} );
@@ -1318,6 +1354,7 @@ void HQPBlock::generate_abstract_constraints( Configuration * stcc )
 
  f_quad_cuts = ( bits & 1 ) || ( f_lift_bits & 4 );
  f_lazy_hard = bits & 2;
+ f_impl = bits & 64;
  if( ( bits & 4 ) && ( ! f_lazy_hard ) )
   throw( std::invalid_argument( "HQPBlock::generate_abstract_constraints:"
                                 " bounds (bit 4) need lazy rows (bit 2)" ) );
@@ -1440,9 +1477,11 @@ void HQPBlock::generate_abstract_constraints( Configuration * stcc )
  if( ninit )
   initial_cuts( ninit );
 
- // the lazy hard rows, none yet
+ // the lazy hard rows and the implied rows, none yet
  v_lazy_of.assign( f_lazy_hard ? f_hard.d.size() : 0 , nullptr );
  f_lazy_in = 0;
+ v_impl_ref.clear();
+ v_impl_in.assign( f_impl ? nnl : 0 , {} );
 
  // the bounds, one BoxConstraint for each x_j, free until set_hard_bounds()
  v_is_bound.assign( f_lazy_hard ? f_hard.d.size() : 0 , false );
@@ -1477,6 +1516,7 @@ void HQPBlock::generate_abstract_constraints( Configuration * stcc )
  add_dynamic_constraint( v_link , "link" );
  add_dynamic_constraint( v_cuts , "hard_cuts" );
  add_dynamic_constraint( v_lazy , "hard_lazy" );
+ add_dynamic_constraint( v_impl , "hard_implied" );
 
  AR |= HasCns;
 
@@ -1490,20 +1530,26 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
  if( ! ( AR & HasCns ) )
   return;
 
- double tol = 1e-9 , ltol = 1e-9;
+ double tol = 1e-9 , ltol = 1e-9 , theta = 0;
  int bits = 0;
  std::size_t maxc = 1 , age = 0;
- if( ( ! extract_cuts( dycc , tol , bits , maxc , age , ltol ,
+ if( ( ! extract_cuts( dycc , tol , bits , maxc , age , ltol , theta ,
                        "generate_dynamic_constraints" ) ) && f_BlockConfig )
   extract_cuts( f_BlockConfig->f_dynamic_constraints_Configuration , tol ,
-                bits , maxc , age , ltol , "generate_dynamic_constraints" );
+                bits , maxc , age , ltol , theta ,
+                "generate_dynamic_constraints" );
 
  sync_cuts();
+ if( f_impl )
+  sync_implied();
  Vec_double x;
  get_x_values( x );
 
  if( f_lazy_hard )
   separate_lazy( x , ltol );
+ if( f_impl && age )
+  age_implied( ltol );
+ std::vector< ImplCand > icand;
 
  v_sep_x = x;
  v_sep_known.assign( v_row_cuts.size() , false );
@@ -1566,6 +1612,8 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
     }
    if( ! ( rv > tol ) )
     continue;
+   if( f_impl && ( k != kQuadRow ) )
+    implied_violated( k , i , x , ltol , icand );
    const double ftol = tol * sc;  // that of the boundary point
 
    // violated, and no new cut for it: all of them are in the model,
@@ -1593,9 +1641,24 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
       viol.emplace_back( vt , t );
      }
     std::sort( viol.begin() , viol.end() , std::greater<>() );
+    // with theta, the first ncov, whose violations cover theta of the
+    // excess of the terms
+    Index ncov = 1;
+    if( theta > 0 ) {
+     double E = 0 , cov = 0;
+     for( const auto & vt : viol )
+      E += vt.first;
+     ncov = 0;
+     while( ( ncov < viol.size() ) && ( cov < theta * E ) )
+      cov += viol[ ncov++ ].first;
+     }
     // the first always, the others if violated beyond the tolerance
     Index ns = std::min( Index( 1 ) , Index( viol.size() ) );
     for( Index s = 1 ; s < viol.size() ; ++s ) {
+     if( s < ncov ) {
+      viol[ ns++ ] = viol[ s ];
+      continue;
+      }
      const double a = av[ first + viol[ s ].second ];
      const double f = viol[ s ].first + a;
      if( ( ! std::isfinite( f ) ) ||
@@ -1717,6 +1780,9 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
    }
   }
 
+ if( ! icand.empty() )
+  add_implied( icand , x , age );
+
  if( newcuts.empty() )
   return;
 
@@ -1837,6 +1903,7 @@ bool HQPBlock::is_feasible( bool useabstract , Configuration * fsbc )
           RowConstraint::is_feasible( v_link , tol , rel ) &&
           RowConstraint::is_feasible( v_cuts , tol , rel ) &&
           RowConstraint::is_feasible( v_lazy , tol , rel ) &&
+          RowConstraint::is_feasible( v_impl , tol , rel ) &&
           RowConstraint::is_feasible( v_hbox , tol , rel ) &&
           ConeConstraint::is_feasible( v_rsoc , tol , rel ) &&
           ConeConstraint::is_feasible( v_exp , tol , rel ) &&
@@ -1892,13 +1959,13 @@ bool HQPBlock::cut_rows_hold( Configuration * dycc ) const
  if( ! ( AR & HasCns ) )
   return( true );
 
- double tol = 1e-9 , ltol = 1e-9;
+ double tol = 1e-9 , ltol = 1e-9 , theta = 0;
  int bits = 0;
  std::size_t maxc = 1 , age = 0;
- if( ( ! extract_cuts( dycc , tol , bits , maxc , age , ltol ,
+ if( ( ! extract_cuts( dycc , tol , bits , maxc , age , ltol , theta ,
                        "cut_rows_hold" ) ) && f_BlockConfig )
   extract_cuts( f_BlockConfig->f_dynamic_constraints_Configuration , tol ,
-                bits , maxc , age , ltol , "cut_rows_hold" );
+                bits , maxc , age , ltol , theta , "cut_rows_hold" );
 
  Vec_double x;
  get_x_values( x );
@@ -1927,7 +1994,12 @@ bool HQPBlock::cut_rows_hold( Configuration * dycc ) const
     continue;
    if( hard_row_violation( k , i , x ) <= tol )
     continue;
-   // violated: it holds only if its cuts at this x are all in the model
+   // violated: not if an implied row of a term is violated out of the
+   // model, and only if its cuts at this x are all in the model
+   std::vector< ImplCand > ic;
+   if( f_impl && ( k != kQuadRow ) &&
+       implied_violated( k , i , x , ltol , ic ) )
+    return( false );
    const Index r = nl_row( k , i );
    if( ! ( ( x == v_sep_x ) && ( r < v_sep_known.size() ) &&
            v_sep_known[ r ] ) )
@@ -2313,8 +2385,21 @@ void HQPBlock::set_hard_se( const Vec_double & u , ModParam issueMod )
  const Vec_double old = f_hard.se;
  f_hard.se = u;
  if( AR & HasCns )
-  for( Index i = 0 ; i < u.size() ; ++i )
+  for( Index i = 0 ; i < u.size() ; ++i ) {
    shift_cuts( kSumExpRow , i , old[ i ] , u[ i ] , issueMod );
+   if( old[ i ] == u[ i ] )
+    continue;
+   // a_k' x <= log( u / c_k ) - b_k moves by log( u' / u )
+   const bool pos = ( old[ i ] > 0 ) && ( u[ i ] > 0 );
+   edit_implied( kSumExpRow , i , [ & ]( ImplRef & c ) {
+                  if( ! ( c.exact && pos ) )
+                   return( false );
+                  c.row->set_rhs( c.row->get_rhs() +
+                                  std::log( u[ i ] / old[ i ] ) / c.scale ,
+                                  issueMod );
+                  return( true );
+                  } , issueMod );
+   }
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2327,8 +2412,17 @@ void HQPBlock::set_hard_pn( const Vec_double & u , ModParam issueMod )
  const Vec_double old = f_hard.pn;
  f_hard.pn = u;
  if( AR & HasCns )
-  for( Index i = 0 ; i < u.size() ; ++i )
+  for( Index i = 0 ; i < u.size() ; ++i ) {
    shift_cuts( kPNormRow , i , old[ i ] , u[ i ] , issueMod );
+   if( old[ i ] == u[ i ] )
+    continue;
+   edit_implied( kPNormRow , i , [ & ]( ImplRef & c ) {
+                  c.row->set_rhs( c.row->get_rhs() +
+                                  ( u[ i ] - old[ i ] ) / c.scale ,
+                                  issueMod );
+                  return( true );
+                  } , issueMod );
+   }
  }
 
 /*--------------------------------------------------------------------------*/
@@ -2384,13 +2478,21 @@ void HQPBlock::set_hard_SEb( const std::vector< Vec_double > & b ,
    const Index c0 = v_cone_first[ nl_row( kSumExpRow , i ) ];
    for( Index k = 0 ; k < db.size() ; ++k )
     if( db[ k ] != 0 ) {
-     const double g2 = f_hard.SEb[ i ][ k ] + std::log( f_hard.SEc[ i ][ k ] );
+     const double g2 = f_hard.SEb[ i ][ k ] +
+                       std::log( f_hard.SEc[ i ][ k ] );
      v_exp[ c0 + k ].set_constant_term( { g2 } ,
                                         ConeConstraint::Range( 2 , 3 ) ,
                                         issueMod );
      }
    continue;
    }
+  // the implied rows are linear in b_k, the tangents too
+  edit_implied( kSumExpRow , i , [ & ]( ImplRef & c ) {
+                 if( db[ c.slot ] != 0 )
+                  c.row->set_rhs( c.row->get_rhs() + db[ c.slot ] / c.scale ,
+                                  issueMod );
+                 return( true );
+                 } , issueMod );
   // the cuts are not linear in b: they go, but those of the terms of a
   // lifted row, which are shifted
   edit_cuts( kSumExpRow , i , [ & ]( CutRef & c ) {
@@ -2455,6 +2557,16 @@ void HQPBlock::set_hard_PNb( const std::vector< Vec_double > & b ,
                                           issueMod );
    continue;
    }
+  // sg s ( a_k' x + b_k ) + l' x <= u moves by sg s ( b_k - b'_k )
+  const double sc = f_hard.PNs[ i ];
+  edit_implied( kPNormRow , i , [ & ]( ImplRef & c ) {
+                 const double d = ( ( c.slot % 2 ) ? -sc : sc ) *
+                                  db[ c.slot / 2 ];
+                 if( d != 0 )
+                  c.row->set_rhs( c.row->get_rhs() + d / c.scale ,
+                                  issueMod );
+                 return( true );
+                 } , issueMod );
   edit_cuts( kPNormRow , i , [ & ]( CutRef & c ) {
               const double d = ( c.term == Inf< Index >() ) ?
                                dot( c.mb , db ) : c.mb[ 0 ] * db[ c.term ];
@@ -2595,6 +2707,9 @@ void HQPBlock::print( std::ostream & output , char vlvl ) const
    output << " lazy hard inequality rows, " << v_lazy.size()
           << " in the model" << ( v_hbox.empty() ? "" : ", those with a "
                                   "single nonzero as bounds" ) << std::endl;
+  if( f_impl )
+   output << " implied rows of the terms, " << v_impl.size()
+          << " in the model" << std::endl;
   for( int k = 0 ; ( vlvl > 0 ) && ( k < 2 ) ; ++k ) {
    const bool eq = ( k == 0 );
    const auto & M = eq ? f_hard.A : f_hard.C;
@@ -2662,6 +2777,8 @@ void HQPBlock::guts_of_destructor( void )
   row.clear();
  for( auto & row : v_lazy )
   row.clear();
+ for( auto & row : v_impl )
+  row.clear();
  for( auto & row : v_hbox )
   row.clear();
  for( auto & row : v_lrow )
@@ -2691,6 +2808,9 @@ void HQPBlock::guts_of_destructor( void )
  v_lazy.clear();
  v_lazy_of.clear();
  f_lazy_in = 0;
+ v_impl.clear();
+ v_impl_ref.clear();
+ v_impl_in.clear();
  v_hbox.clear();
  v_is_bound.clear();
  v_row_cuts.clear();
@@ -2898,8 +3018,12 @@ void HQPBlock::set_level_state( Index p , level_state s , double tol ,
   else
    if( s == kFixed ) {
     level_slacks( p , v , w );
-    for( auto & wi : w )
-     wi = ( 1 + rel ) * wi + tol;
+    for( Index h = 0 ; h < w.size() ; ++h ) {
+     const Index i = v_in_start[ p ] + h;
+     w[ h ] = fixed_slack( w[ h ] , tol , rel ,
+                           v_tol_form.empty() ? 0 : v_tol_form[ i ] ,
+                           v_wi[ i ] , v_d[ i ] );
+     }
     }
 
   auto fix = [ & ]( ColVariable & var , double val ) {
@@ -2934,6 +3058,36 @@ void HQPBlock::set_level_state( Index p , level_state s , double tol ,
  relax_epigraphs( issueMod );
 
  }  // end( HQPBlock::set_level_state )
+
+/*--------------------------------------------------------------------------*/
+
+double HQPBlock::fixed_slack( double w , double tol , double rel , int form ,
+                              double omega , double d )
+{
+ if( ! ( w > 0 ) )
+  return( tol );
+ if( form == 1 )  // t <= ( 1 + rel ) t* for rho = log t
+  return( w + omega * std::log1p( rel ) + tol );
+ if( form == 2 )  // t <= t* + rel | t* |, t* = w / omega + d
+  return( w + rel * std::abs( w + omega * d ) + tol );
+ return( ( 1 + rel ) * w + tol );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void HQPBlock::set_ineq_tol_form( std::vector< unsigned char > f )
+{
+ if( ( ! f.empty() ) && ( f.size() != v_d.size() ) )
+  throw( std::invalid_argument( "HQPBlock::set_ineq_tol_form: wrong "
+                                "size" ) );
+ for( auto fi : f )
+  if( fi > 2 )
+   throw( std::invalid_argument( "HQPBlock::set_ineq_tol_form: a form is "
+                                 "not 0, 1 or 2" ) );
+ if( std::all_of( f.begin() , f.end() , []( auto fi ) { return( ! fi ); } ) )
+  f.clear();
+ v_tol_form = std::move( f );
+ }
 
 /*--------------------------------------------------------------------------*/
 
@@ -3794,6 +3948,10 @@ void HQPBlock::set_linear_terms( hard_row_kind k , const SparseMatrix & L ,
   if( dl.empty() )
    continue;
 
+  // the implied rows of the terms go
+  if( k != kQuadRow )
+   edit_implied( k , i , []( ImplRef & ) { return( false ); } , issueMod );
+
   // a quadratic row in the cone form: the row 0 of its cone
   if( ( k == kQuadRow ) && is_cone( k , i ) ) {
    set_cone_linear( i , issueMod );
@@ -4017,6 +4175,232 @@ void HQPBlock::separate_lazy( const Vec_double & x , double tol )
  add_dynamic_constraints( v_lazy , rows , eNoBlck );
 
  }  // end( HQPBlock::separate_lazy )
+
+/*--------------------------------------------------------------------------*/
+
+bool HQPBlock::implied_violated( hard_row_kind k , Index i ,
+                                 const Vec_double & x , double tol ,
+                                 std::vector< ImplCand > & c ) const
+{
+ const bool se = ( k == kSumExpRow );
+ const Index r = nl_row( k , i );
+ const auto & A = se ? f_hard.SE[ i ] : f_hard.PN[ i ];
+ const auto & b = se ? f_hard.SEb[ i ] : f_hard.PNb[ i ];
+ const auto & L = se ? f_hard.SEl : f_hard.PNl;
+ const double u = nl_rhs( k , i );
+ const double lx = row_dot( L , i , x );
+ const double alx = abs_row_dot( L , i , x );
+ const auto & in = v_impl_in[ r ];
+ const auto n0 = c.size();
+
+ // term k alone: c_k e^z_k + l' x <= u, or s | z_k | + l' x <= u
+ for( Index t = 0 ; t < Index( A.rows() ) ; ++t ) {
+  const double z = row_dot( A , t , x ) + b[ t ];
+  const double f = se ? f_hard.SEc[ i ][ t ] * std::exp( z ) :
+                        f_hard.PNs[ i ] * std::abs( z );
+  const Index slot = se ? t : 2 * t + ( z < 0 );
+  if( ( ! in.empty() ) && in[ slot ] )
+   continue;
+  const double v = f + lx - u;
+  if( ! ( v > 0 ) )
+   continue;
+  const double rv = std::isfinite( f ) ?
+                    relative_violation( v , viol_scale( { u , f , alx } ) ) :
+                    Inf< double >();
+  if( rv > tol )
+   c.push_back( { rv , r , slot } );
+  }
+ return( c.size() > n0 );
+
+ }  // end( HQPBlock::implied_violated )
+
+/*--------------------------------------------------------------------------*/
+
+bool HQPBlock::implied_row( hard_row_kind k , Index i , Index slot ,
+                            const Vec_double & x ,
+                            LinearFunction::v_coeff_pair & cf , double & rhs ,
+                            double & scale , bool & exact )
+{
+ const double u = nl_rhs( k , i );
+ Vec_double g( f_n , 0 );
+ exact = true;
+ if( k == kSumExpRow ) {
+  // a_k' x <= log( u / c_k ) - b_k if l = 0, else the tangent at x of
+  // log( u - l' x ) on the right
+  const double c = f_hard.SEc[ i ][ slot ];
+  if( ! ( c > 0 ) )
+   return( false );
+  add_row( f_hard.SE[ i ] , slot , 1 , g );
+  if( zero_row( f_hard.SEl , i ) ) {
+   if( ! ( u > 0 ) )
+    return( false );
+   rhs = std::log( u / c ) - f_hard.SEb[ i ][ slot ];
+   }
+  else {
+   const double lx = row_dot( f_hard.SEl , i , x );
+   const double ub = u - lx;
+   if( ! ( ub > 0 ) )
+    return( false );
+   add_row( f_hard.SEl , i , 1 / ub , g );
+   rhs = std::log( ub ) + lx / ub - f_hard.SEb[ i ][ slot ] - std::log( c );
+   exact = false;
+   }
+  }
+ else {
+  // sg s ( a_k' x + b_k ) + l' x <= u
+  const Index t = slot / 2;
+  const double sg = ( slot % 2 ) ? -1 : 1;
+  const double s = f_hard.PNs[ i ];
+  add_row( f_hard.PN[ i ] , t , sg * s , g );
+  add_row( f_hard.PNl , i , 1 , g );
+  rhs = u - sg * s * f_hard.PNb[ i ][ t ];
+  }
+ return( scale_cut( g , rhs , v_x , cf , scale ) );
+
+ }  // end( HQPBlock::implied_row )
+
+/*--------------------------------------------------------------------------*/
+
+void HQPBlock::age_implied( double tol )
+{
+ for( auto & ir : v_impl_ref ) {
+  const double r = ir.row->get_rhs();
+  const auto lf = static_cast< const LinearFunction * >(
+                                                   ir.row->get_function() );
+  double act = 0;
+  for( const auto & vc : lf->get_v_var() )
+   act += vc.second * vc.first->get_value();
+  if( relative_violation( r - act , viol_scale( { r } ) ) > tol )
+   ++ir.age;
+  else
+   ir.age = 0;
+  }
+ }  // end( HQPBlock::age_implied )
+
+/*--------------------------------------------------------------------------*/
+
+std::size_t HQPBlock::add_implied( std::vector< ImplCand > & c ,
+                                  const Vec_double & x , std::size_t age )
+{
+ const auto more = []( const ImplCand & a , const ImplCand & b ) {
+  return( a.viol > b.viol );
+  };
+ if( f_lazy_max && ( c.size() > f_lazy_max ) ) {
+  std::nth_element( c.begin() , c.begin() + f_lazy_max , c.end() , more );
+  c.resize( f_lazy_max );
+  }
+
+ const Index nq = f_hard.eq.size() , ns = f_hard.se.size();
+ std::list< FRowConstraint > rows;
+ std::vector< ImplRef > refs;
+ for( const auto & cd : c ) {
+  const auto k = ( cd.r < nq + ns ) ? kSumExpRow : kPNormRow;
+  const Index i = cd.r - nq - ( ( k == kSumExpRow ) ? 0 : ns );
+  LinearFunction::v_coeff_pair cf;
+  double rhs , scale;
+  bool exact;
+  if( ! implied_row( k , i , cd.slot , x , cf , rhs , scale , exact ) )
+   continue;
+  rows.emplace_back();
+  auto & row = rows.back();
+  row.set_function( new LinearFunction( std::move( cf ) ) , eNoMod );
+  row.set_lhs( -Inf< double >() , eNoMod );
+  row.set_rhs( rhs , eNoMod );
+  refs.push_back( { std::prev( rows.end() ) , & row , cd.r , cd.slot ,
+                    scale , exact } );
+  }
+ if( rows.empty() )
+  return( 0 );
+
+ // the rows that have aged go, only when some row comes
+ if( age ) {
+  std::set< const FRowConstraint * > gone;
+  v_impl_ref.erase( std::remove_if( v_impl_ref.begin() , v_impl_ref.end() ,
+                                    [ & ]( const ImplRef & ir ) {
+                                     if( ir.age < age )
+                                      return( false );
+                                     gone.insert( ir.addr );
+                                     v_impl_in[ ir.r ][ ir.slot ] = 0;
+                                     return( true );
+                                     } ) , v_impl_ref.end() );
+  drop_implied( gone , eNoBlck );
+  }
+
+ // the iterators stay valid through the splice into v_impl
+ const auto n = rows.size();
+ add_dynamic_constraints( v_impl , rows , eNoBlck );
+ for( auto & ir : refs ) {
+  auto & in = v_impl_in[ ir.r ];
+  if( in.empty() ) {
+   const Index i = ir.r - nq - ( ( ir.r < nq + ns ) ? 0 : ns );
+   in.assign( ( ir.r < nq + ns ) ? f_hard.SE[ i ].rows() :
+                                   2 * f_hard.PN[ i ].rows() , 0 );
+   }
+  in[ ir.slot ] = 1;
+  v_impl_ref.push_back( std::move( ir ) );
+  }
+ return( n );
+
+ }  // end( HQPBlock::add_implied )
+
+/*--------------------------------------------------------------------------*/
+
+void HQPBlock::edit_implied( hard_row_kind k , Index i ,
+                             const std::function< bool( ImplRef & ) > & f ,
+                             ModParam issueMod )
+{
+ if( v_impl_ref.empty() && v_impl.empty() )
+  return;
+ sync_implied();
+ const Index r = nl_row( k , i );
+ std::set< const FRowConstraint * > gone;
+ for( auto it = v_impl_ref.begin() ; it != v_impl_ref.end() ; )
+  if( ( it->r != r ) || f( *it ) )
+   ++it;
+  else {
+   gone.insert( it->addr );
+   v_impl_in[ r ][ it->slot ] = 0;
+   it = v_impl_ref.erase( it );
+   }
+ drop_implied( gone , issueMod );
+
+ }  // end( HQPBlock::edit_implied )
+
+/*--------------------------------------------------------------------------*/
+
+void HQPBlock::drop_implied( const std::set< const FRowConstraint * > & gone ,
+                             ModParam issueMod )
+{
+ if( gone.empty() )
+  return;
+ // remove_dynamic_constraints() wants them in the order of the list
+ std::vector< std::list< FRowConstraint >::iterator > rmvd;
+ for( auto it = v_impl.begin() ; it != v_impl.end() ; ++it )
+  if( gone.count( &( *it ) ) )
+   rmvd.push_back( it );
+ remove_dynamic_constraints( v_impl , rmvd , issueMod );
+
+ }  // end( HQPBlock::drop_implied )
+
+/*--------------------------------------------------------------------------*/
+
+void HQPBlock::sync_implied( void )
+{
+ if( v_impl_ref.size() == v_impl.size() )
+  return;
+
+ std::set< const FRowConstraint * > there;
+ for( const auto & r : v_impl )
+  there.insert( & r );
+ v_impl_ref.erase( std::remove_if( v_impl_ref.begin() , v_impl_ref.end() ,
+                                   [ & ]( const ImplRef & ir ) {
+                                    if( there.count( ir.addr ) )
+                                     return( false );
+                                    v_impl_in[ ir.r ][ ir.slot ] = 0;
+                                    return( true );
+                                    } ) , v_impl_ref.end() );
+
+ }  // end( HQPBlock::sync_implied )
 
 /*--------------------------------------------------------------------------*/
 

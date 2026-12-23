@@ -52,6 +52,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the row cuts nothing off then and its columns would grow with no bound,
   on which MOSEK stops (`MSK_RES_TRM_STALL` on Head-and-Neck_05 of TROTS)
 
+- the implied rows of the terms of the sum-exp and p-norm hard rows of an
+  `HQPBlock` (bit 64 of `static_constraints`, cone rows skipped): for a
+  violated row, `generate_dynamic_constraints()` adds to the new dynamic
+  group `"hard_implied"` the linear rows that each of its violated terms
+  implies, `a_k' x <= log( u / c_k ) - b_k` for a sum-exp row with no
+  linear part (exact), the tangent of `log( u - l' x )` at `x` otherwise,
+  `+- s ( a_k' x + b_k ) + l' x <= u` for a p-norm row, the most violated
+  first and as many as the cap of the lazy rows; the setters of the data
+  shift the exact ones and remove the others, ageing removes the inactive
+  ones, and `get_implied_rows()` gives them
+- the 6th entry `theta` of the `dynamic_constraints` vector of an
+  `HQPBlock`: in the lifted formulation, the cuts of the terms of a
+  violated row are taken, the most violated first, until they cover the
+  fraction `theta` of the excess of its terms, besides those violated
+  beyond the tolerance (`0`, the default, as before)
+- `IneqTolForm`, the form of the margin of each inequality row of the
+  levels of an `HQPBlock` when its slack is fixed (netCDF variable,
+  `get_ineq_tol_form()`, `set_ineq_tol_form()`): `0` the margin `delta`
+  of `dblSlackRelTol` on the excess (as before), `1` the margin `log( 1 +
+  delta )` of a row on the logarithm of a value, i.e., the value within `1
+  + delta` of its optimum, `2` the margin `delta` on the value of the row
+  rather than on its excess; `HQPBlock::fixed_slack()` gives the slack, for
+  `HQPDistBlock` too; `tools/trots2nc4.py --ltcp-log` writes the LTCP rows
+  of a case of TROTS in the logarithmic form, an objective on the column
+  `log t` with form 1, and `--tol-on-value` gives form 2 to the other
+  tasks
 - `HQPDAQPSolver`, built if DAQP is found with `daqp_set_soft_weights()`:
   it solves the whole hierarchy of an `HQPBlock` with linear hard rows
   level by level on one workspace of DAQP, as `daqp_hiqp()` does, keeps it

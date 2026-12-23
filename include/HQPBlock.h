@@ -33,6 +33,8 @@
 
 #include <memory>
 
+#include <set>
+
 #include <Eigen/Sparse>
 
 #include "Block.h"
@@ -558,7 +560,9 @@ class HQPBlock : public HQPLevelBlock
   * - the dimensions "NumIneqRows" and "NumIneqElements" and the variables
   *   "IneqRows", "IneqStart", "IneqIndex", "IneqValue", "IneqRHS" and
   *   "IneqWeight", exactly as above for the \f$ C_p \f$, the \f$ d_p \f$ and
-  *   the \f$ W^i_p \f$;
+  *   the \f$ W^i_p \f$, and the variable "IneqTolForm" (netCDF::NcByte,
+  *   indexed over "NumIneqRows"), the form 0, 1 or 2 of the margin of each
+  *   inequality row [see fixed_slack()], optional (all 0 if not there);
   *
   * - the scalar variable "Regularization" (netCDF::NcDouble), the weight
   *   \f$ \varepsilon \f$, optional (0 if not there);
@@ -785,9 +789,34 @@ class HQPBlock : public HQPLevelBlock
   * that with bit 16 or 32 the quadratic rows had better be cones or cuts
   * too.
   *
+  * The bit 64 (not by default) asks for the implied rows of the terms of
+  * the sum-exp and p-norm hard rows imposed by cuts, lazy as the linear
+  * hard rows of bit 2 (and with the same \f$ k \f$): since the terms are
+  * positive, \f$ \sum_k c_{ik} e^{z_{ik}} + l_i^\top x \leq u_i \f$, with
+  * \f$ z_{ik} = a_{ik}^\top x + b_{ik} \f$, implies for each k
+  *
+  * \f[
+  *   z_{ik} + \log c_{ik} \leq \log( u_i - l_i^\top x ) \;\;,
+  * \f]
+  *
+  * the linear row \f$ a_{ik}^\top x \leq \log( u_i / c_{ik} ) - b_{ik} \f$
+  * if \f$ l_i = 0 \f$, and \f$ s_i \| A_i x + b_i \|_{p_i} + l_i^\top x
+  * \leq u_i \f$ implies \f$ \pm s_i z_{ik} + l_i^\top x \leq u_i \f$, as
+  * \f$ \| \cdot \|_p \geq \| \cdot \|_\infty \f$ [see
+  * generate_dynamic_constraints()]. They are necessary and not sufficient
+  * (where they all hold, the nonlinear part of the row may still exceed
+  * the room \f$ u_i - l_i^\top x \f$ by a factor up to \f$ m_i \f$ for a
+  * sum-exp row and \f$ m_i^{1/p_i} \f$ for a p-norm row, \f$ m_i \f$ being
+  * the number of terms), and cut off in a few passes the points far from
+  * the row, e.g., where a dose is 0. A row in the cone form has none, nor
+  * has a quadratic row. For a p-norm row that is not lifted, they are its
+  * initial cuts below with \f$ w = \pm e_k \f$, which bit 64 adds one by
+  * one, as they are violated, instead of all at once.
+  *
   * Then come the dynamic groups: "link" [see get_link_rows()], empty,
-  * "hard_cuts", the cuts of the nonlinear hard rows, and "hard_lazy", the
-  * lazy hard rows, empty [see generate_dynamic_constraints()].
+  * "hard_cuts", the cuts of the nonlinear hard rows, "hard_lazy", the
+  * lazy hard rows, empty, and "hard_implied", the implied rows of the
+  * terms, empty [see generate_dynamic_constraints()].
   *
   * With \f$ h > 0 \f$, "hard_cuts" starts with the initial cuts, a few
   * cuts at points of the boundary of each row that are known without a
@@ -869,14 +898,48 @@ class HQPBlock : public HQPLevelBlock
   * those that are bounds [see generate_abstract_constraints()] are not
   * separated.
   *
+  * If the implied rows are asked for (bit 64 of static_constraints [see
+  * generate_abstract_constraints()]), each sum-exp or p-norm row violated
+  * as above gives the implied rows of its terms not in "hard_implied" yet
+  * that \f$ x \f$ violates by more than \f$ \tau_L \f$, the violation of
+  * term k being that of the row with term k alone, \f$ c_{ik} e^{z_{ik}}
+  * + l_i^\top x - u_i \f$ (\f$ s_i | z_{ik} | + l_i^\top x - u_i \f$ for a
+  * p-norm row), relative to \f$ \max\{ 1 , | u_i | , c_{ik} e^{z_{ik}} ,
+  * | l_i |^\top | x | \} \f$, as in hard_row_violation() for a row of one
+  * term; the \f$ k \f$ most violated ones enter, if they are more than
+  * \f$ k > 0 \f$. The row is the linear one of generate_abstract_constraints()
+  * if \f$ l_i = 0 \f$ (\f$ u_i > 0 \f$, else none) and for a p-norm row
+  * (the sign of \f$ z_{ik} \f$), and, for a sum-exp row with \f$ l_i \neq
+  * 0 \f$, the tangent at the current \f$ \bar{x} \f$ of the concave right-
+  * hand side, \f$ \bar{u} = u_i - l_i^\top \bar{x} > 0 \f$,
+  *
+  * \f[
+  *   a_{ik}^\top x + l_i^\top x / \bar{u} \leq \log \bar{u} + l_i^\top
+  *   \bar{x} / \bar{u} - b_{ik} - \log c_{ik} \;\;,
+  * \f]
+  *
+  * valid since it replaces a concave function with an overestimate; each
+  * row is divided by \f$ \max\{ 1 , \| \cdot \|_\infty \} \f$ of its
+  * coefficients. A term has at most one implied row (two for a p-norm row,
+  * one for each sign) in the model; they age and are removed as the cuts
+  * (\f$ a \f$ below), being mostly inactive at the optimum, and
+  * set_hard_se(), set_hard_pn(), set_hard_SEb() and set_hard_PNb() shift
+  * their right-hand sides where they stay valid, the others going [see
+  * there].
+  *
   * A lifted row [see generate_abstract_variables()] violated at \f$ x \f$
   * as above is cut in the space of its terms: at the current values of
   * \f$ x \f$ and of the auxiliary columns, a term is violated if the
   * value \f$ f \f$ of its right-hand side exceeds its column by more than
   * \f$ \tau \max\{ 1 , | f | , | s | \} \f$, \f$ s \f$ being the column,
-  * and the most violated term always
-  * is. Each violated term gets the cut tangent to its row at the current
-  * point, i.e., with \f$ z = a_{ik}^\top x + b_{ik} \f$,
+  * and the most violated term always is; with \f$ \theta > 0 \f$ (below),
+  * also the most violated terms whose violations \f$ f - s > 0 \f$ sum to
+  * at least \f$ \theta \f$ times their sum \f$ E_i \f$ over all the terms
+  * of the row are, so that each pass removes at least \f$ \theta \f$ of
+  * the excess \f$ E_i \f$ at the current point, also when it is spread on
+  * many terms each below the tolerance, which one at a time would take a
+  * pass each. Each violated term gets the cut tangent to its row at the
+  * current point, i.e., with \f$ z = a_{ik}^\top x + b_{ik} \f$,
   *
   * \f[
   *   s_{ik} \geq c_{ik} e^{\bar{z}} ( 1 + z - \bar{z} ) \;\;,\qquad
@@ -910,10 +973,11 @@ class HQPBlock : public HQPLevelBlock
   * the bits of the method, 1 for the boundary point and 2 for the
   * logarithmic form of the sum-exp rows (0 if none), and a
   * SimpleConfiguration< std::vector< double > > is \f$ \tau \f$, the bits,
-  * a number \f$ q \geq 0 \f$, a number \f$ a \geq 0 \f$ and a tolerance
-  * \f$ \tau_L \geq 0 \f$ (the missing entries taking these defaults, \f$
-  * q = 1 \f$, \f$ a = 0 \f$ and \f$ \tau_L = \tau \f$); the first two
-  * forms have \f$ \tau_L = \tau \f$:
+  * a number \f$ q \geq 0 \f$, a number \f$ a \geq 0 \f$, a tolerance
+  * \f$ \tau_L \geq 0 \f$ and a fraction \f$ \theta \in [ 0 , 1 ] \f$ (the
+  * missing entries taking these defaults, \f$ q = 1 \f$, \f$ a = 0 \f$,
+  * \f$ \tau_L = \tau \f$ and \f$ \theta = 0 \f$); the first two forms have
+  * \f$ \tau_L = \tau \f$ and \f$ \theta = 0 \f$:
   *
   * - \f$ q \f$ is the largest number of cuts that a violated row gets at
   *   each call (all of them if \f$ q = 0 \f$): the \f$ q \f$ most violated
@@ -936,7 +1000,20 @@ class HQPBlock : public HQPLevelBlock
   *   Solver leaves the rows violated by about its accuracy, and a lazy row
   *   so violated would enter the model a few at a time, while a cut that
   *   the inner Solver already has is not added again [see
-  *   cut_rows_hold()], so that \f$ \tau \f$ may stay below it. */
+  *   cut_rows_hold()], so that \f$ \tau \f$ may stay below it; it is
+  *   also the tolerance of the implied rows;
+  *
+  * - \f$ \theta \f$ is the fraction of the excess of the terms of a lifted
+  *   row that the cuts of a call cover, still at most \f$ q \f$ of them
+  *   (0, the default, takes only the terms violated beyond \f$ \tau \f$);
+  *   the cuts in the space of the terms converge term by term, see Lubin
+  *   et al. in generate_abstract_variables(), and the boundary point is
+  *   that of
+  *
+  *   J. Kronqvist, A. Lundell, T. Westerlund, "The extended supporting
+  *   hyperplane algorithm for convex mixed-integer nonlinear programming",
+  *   J. Global Optim. 64(2):249-272, 2016, doi 10.1007/s10898-015-0322-3.
+  */
 
  void generate_dynamic_constraints( Configuration * dycc = nullptr )
   override;
@@ -1004,7 +1081,10 @@ class HQPBlock : public HQPLevelBlock
   * not in the model is violated beyond \f$ \tau_L \max\{ 1 , | d_h | \}
   * \f$, i.e., if the separation would add it; those in the model are the
   * inner Solver's, and so are the rows in the cone form [see
-  * generate_abstract_constraints()], which are not checked. */
+  * generate_abstract_constraints()], which are not checked. With the
+  * implied rows, it also returns false if a nonlinear hard row violated
+  * beyond \f$ \tau \f$ has an implied row not in the model violated
+  * beyond \f$ \tau_L \f$, which the separation would add. */
 
  [[nodiscard]] bool cut_rows_hold( Configuration * dycc = nullptr ) const;
 
@@ -1085,6 +1165,28 @@ class HQPBlock : public HQPLevelBlock
  /// returns the diagonals of all the \f$ W^i_p \f$, as get_d()
 
  [[nodiscard]] const Vec_double & get_wi( void ) const { return( v_wi ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the form of the margin of each inequality row, as get_d()
+ /** Returns the form (0, 1 or 2) of the margin by which next_level() fixes
+  * the slack of each inequality row of the levels [see fixed_slack()], in
+  * the order of get_d(); empty if all are 0. */
+
+ [[nodiscard]] const std::vector< unsigned char > & get_ineq_tol_form(
+                                                             void ) const {
+  return( v_tol_form );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// sets the form of the margin of each inequality row
+ /** Sets the form (0, 1 or 2) of the margin of each inequality row of the
+  * levels, in the order of get_d() [see fixed_slack()]; \p f must have
+  * one entry for each row, or none (all 0), and the std::invalid_argument
+  * exception is thrown otherwise or if an entry is larger than 2. No
+  * Modification is issued: the form only acts at the next call of
+  * next_level(). */
+
+ void set_ineq_tol_form( std::vector< unsigned char > f );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// returns the hard rows [see HardRows]
@@ -1426,6 +1528,25 @@ class HQPBlock : public HQPLevelBlock
   const { return( v_lazy ); }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns true if the implied rows of the terms are separated
+ /** Returns true if the implied rows of the terms of the nonlinear hard
+  * rows are asked for (bit 64 of static_constraints [see
+  * generate_abstract_constraints()]), as decided when the Constraint are
+  * generated. */
+
+ [[nodiscard]] bool has_implied( void ) const { return( f_impl ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the rows of the dynamic group "hard_implied"
+ /** Returns the std::list of the FRowConstraint of the dynamic Constraint
+  * group "hard_implied", the implied rows of the terms of the nonlinear
+  * hard rows in the model [see generate_dynamic_constraints()]; it is
+  * meant to be changed by the HQPBlock only. */
+
+ [[nodiscard]] const std::list< FRowConstraint > & get_implied_rows( void )
+  const { return( v_impl ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// returns the BoxConstraint of the group "hard_bounds"
  /** Returns the BoxConstraint of the static group "hard_bounds", the bounds
   * on each \f$ x_j \f$ given by the lazy linear hard inequality rows with
@@ -1524,7 +1645,13 @@ class HQPBlock : public HQPLevelBlock
   * and relative to the excess at the solution, respectively); then the
   * slacks of level p + 1 are made free (and its rows enforced, if they were
   * relaxed) and they enter the Objective. The changes are issued as
-  * Modification according to \p issueMod. */
+  * Modification according to \p issueMod.
+  *
+  * The formula above is the form 0 of the inequality rows, the default;
+  * the form of each row is a datum of the model [see get_ineq_tol_form()
+  * and fixed_slack()], which with \f$ \delta > 0 \f$ may put the relative
+  * margin \f$ \delta \f$ on the value of the task rather than on its
+  * excess. */
 
  void next_level( double tol = 0 , ModParam issueMod = eModBlck ,
                   double rel = 0 ) override;
@@ -1540,6 +1667,42 @@ class HQPBlock : public HQPLevelBlock
   * infeasible. Always returns true. */
 
  bool skip_level( double tol = 0 , ModParam issueMod = eModBlck ) override;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the value at which next_level() fixes the slack of an inequality row
+ /** Returns the value at which next_level() fixes the slack \f$ w = \omega
+  * \max\{ 0 , c^\top x - d \} \f$ of an inequality row of weight \f$
+  * \omega \f$ = \p omega and right-hand side \f$ d \f$ = \p d, whose
+  * value at the solution of its level is \f$ w^* \f$ = \p w, by the form
+  * \p form of the row [see get_ineq_tol_form()], \f$ \tau \f$ = \p tol and
+  * \f$ \delta \f$ = \p rel:
+  *
+  * - form 0: \f$ ( 1 + \delta ) w^* + \tau \f$, the margin \f$ \delta \f$
+  *   on the excess \f$ c^\top x - d \f$ of the task over \f$ d \f$;
+  *
+  * - form 1: \f$ w^* + \omega \log( 1 + \delta ) + \tau \f$, for a task
+  *   \f$ \rho \leq \log s \f$ on the logarithm \f$ \rho = \log t \f$ of a
+  *   function \f$ t \f$: then \f$ t \leq ( 1 + \delta ) t^* \f$;
+  *
+  * - form 2: \f$ w^* + \delta | w^* + \omega d | + \tau \f$, for a task
+  *   \f$ t \leq s \f$ on a function \f$ t \f$ in its own scale: with
+  *   \f$ t^* = w^* / \omega + d \f$, \f$ t \leq t^* + \delta | t^* | \f$;
+  *
+  * in all of them, \f$ \tau \f$ if \f$ w^* = 0 \f$, since then the task
+  * holds at the solution and \f$ t^* \f$ is not known. The forms 1 and 2
+  * give the bound \f$ \max\{ s , ( 1 + \delta ) t^* \} \f$ of the first
+  * phase of the two-phase \f$ \varepsilon \f$-constraint method of
+  * radiotherapy planning,
+  *
+  *   S. Breedveld, P.R.M. Storchi, B.J.M. Heijmen, "The equivalence of
+  *   multi-criteria methods for radiotherapy plan optimization", Phys.
+  *   Med. Biol. 54(23):7199-7209, 2009, doi 10.1088/0031-9155/54/23/011,
+  *
+  * which form 0 gives only if \f$ d = 0 \f$; with \f$ \delta = 0 \f$ the
+  * three forms are the same. */
+
+ static double fixed_slack( double w , double tol , double rel , int form ,
+                            double omega , double d );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// computes the slacks of level p at the current values of x
@@ -1679,16 +1842,21 @@ class HQPBlock : public HQPLevelBlock
   * Block::remove_dynamic_constraints() with \p issueMod. Of a lifted row,
   * the right-hand side of its linear row changes instead, the cuts of its
   * terms being independent of \f$ u_i \f$; so is a row in the cone form,
-  * whose cones do not change. */
+  * whose cones do not change. The implied rows of the terms of a row with
+  * \f$ l_i = 0 \f$ [see generate_dynamic_constraints()] are shifted by
+  * \f$ \log( u'_i / u_i ) \f$ if both are positive, and the others are
+  * removed. */
 
  void set_hard_se( const Vec_double & u , ModParam issueMod = eModBlck );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// changes the right-hand sides \f$ u_i \f$ of the p-norm hard rows
  /** Changes the right-hand sides \f$ u_i \f$ of the p-norm hard rows into
-  * \p u, the right-hand sides of their cuts being shifted by the change,
-  * each by Modification according to \p issueMod; that of the linear row
-  * of a lifted row (also in the cone form) changes instead. */
+  * \p u, the right-hand sides of their cuts and of the implied rows of
+  * their terms [see generate_dynamic_constraints()] being shifted by the
+  * change, each by Modification according to \p issueMod; that of the
+  * linear row of a lifted row (also in the cone form) changes instead of
+  * those of its cuts. */
 
  void set_hard_pn( const Vec_double & u , ModParam issueMod = eModBlck );
 
@@ -1719,7 +1887,8 @@ class HQPBlock : public HQPLevelBlock
  /** Changes the matrix SEl of the linear terms \f$ l_i \f$ of the sum-exp
   * hard rows into \p L, which must have the same size, the change of each
   * row being added to the coefficients of its cuts as set_hard_Cq() does;
-  * the cuts of the logarithmic form of a row that changes are removed
+  * the cuts of the logarithmic form of a row that changes, and the implied
+  * rows of its terms [see generate_dynamic_constraints()], are removed
   * instead, as by Block::remove_dynamic_constraints() with \p issueMod. */
 
  void set_hard_SEl( const SparseMatrix & L , ModParam issueMod = eModBlck );
@@ -1729,7 +1898,9 @@ class HQPBlock : public HQPLevelBlock
  /** Changes the matrix PNl of the linear terms \f$ l_i \f$ of the p-norm
   * hard rows into \p L, which must have the same size, the change of each
   * row being added to the coefficients of its cuts as set_hard_Cq()
-  * does. */
+  * does; the implied rows of the terms of a row that changes [see
+  * generate_dynamic_constraints()] are removed, as by
+  * Block::remove_dynamic_constraints() with \p issueMod. */
 
  void set_hard_PNl( const SparseMatrix & L , ModParam issueMod = eModBlck );
 
@@ -1746,7 +1917,10 @@ class HQPBlock : public HQPLevelBlock
   * set_hard_PNb(). In the cone form [see generate_abstract_constraints()],
   * the last entry \f$ b_{ik} + \log c_{ik} \f$ of the constant \f$ g \f$
   * of the cone of each term that changes is written again by
-  * ConeConstraint::set_constant_term() (a change of its sides). */
+  * ConeConstraint::set_constant_term() (a change of its sides). The
+  * implied row of term k [see generate_dynamic_constraints()] is linear in
+  * \f$ b_{ik} \f$, the tangent too: its right-hand side is shifted by
+  * \f$ b_{ik} - b'_{ik} \f$, scaled. */
 
  void set_hard_SEb( const std::vector< Vec_double > & b ,
                     ModParam issueMod = eModBlck );
@@ -1765,7 +1939,9 @@ class HQPBlock : public HQPLevelBlock
   * by ConeConstraint::set_constant_term(), one call for the second-order
   * cone of a row with \f$ p_i = 2 \f$, one for the power cone of each
   * term otherwise, and the right-hand sides of the two linear rows of each
-  * term change if \f$ p_i = 1 \f$. */
+  * term change if \f$ p_i = 1 \f$. The implied rows \f$ \pm s_i z_{ik} +
+  * l_i^\top x \leq u_i \f$ of term k are shifted by \f$ \pm s_i ( b_{ik} -
+  * b'_{ik} ) \f$, scaled. */
 
  void set_hard_PNb( const std::vector< Vec_double > & b ,
                     ModParam issueMod = eModBlck );
@@ -2110,6 +2286,74 @@ class HQPBlock : public HQPLevelBlock
  void separate_lazy( const Vec_double & x , double tol );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// an implied row of a term that x violates, not in the model
+ struct ImplCand
+ {
+  double viol;  ///< its relative violation
+  Index r;      ///< the nonlinear row, in the order of nl_row()
+  Index slot;   ///< k for term k of a sum-exp row, 2 k + ( z < 0 ) of a
+                ///< p-norm one
+  };
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// appends to c the implied rows of row i of kind k violated beyond tol
+ /** Appends to \p c the implied rows of the terms of the sum-exp or p-norm
+  * row i of kind \p k that \p x violates by more than \p tol and that are
+  * not in "hard_implied" [see generate_dynamic_constraints()]; returns
+  * true if it appends any. */
+
+ bool implied_violated( hard_row_kind k , Index i , const Vec_double & x ,
+                        double tol , std::vector< ImplCand > & c ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the implied row of slot of row i of kind k at x, false if none
+ /** Writes in \p cf and \p rhs the implied row of slot \p slot of the
+  * sum-exp or p-norm row i of kind \p k (the tangent at \p x if the row is
+  * a sum-exp one with \f$ l_i \neq 0 \f$), divided by \p scale, and in \p
+  * exact whether it does not depend on \p x; false if there is none or it
+  * is not finite. */
+
+ bool implied_row( hard_row_kind k , Index i , Index slot ,
+                   const Vec_double & x , LinearFunction::v_coeff_pair & cf ,
+                   double & rhs , double & scale , bool & exact );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// ages the implied rows at x, the inactive ones by one call
+ void age_implied( double tol );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// adds to "hard_implied" the k most violated rows of c (all if k = 0)
+ /** Adds to "hard_implied" the implied rows of \p c, the \f$ k \f$ most
+  * violated ones if they are more than \f$ k > 0 \f$, first removing those
+  * that have aged at least \p age calls if \p age > 0; returns the number
+  * of rows added. */
+
+ std::size_t add_implied( std::vector< ImplCand > & c , const Vec_double & x ,
+                          std::size_t age );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// calls f on each implied row of row i of kind k, removing those refused
+ /** Calls \p f on each implied row of the nonlinear hard row i of kind
+  * \p k, which changes it by Modification according to \p issueMod and
+  * returns true, or returns false and the row is removed, as by
+  * Block::remove_dynamic_constraints() with \p issueMod. */
+
+ struct ImplRef;
+ void edit_implied( hard_row_kind k , Index i ,
+                    const std::function< bool( ImplRef & ) > & f ,
+                    ModParam issueMod );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// removes from "hard_implied" the rows in gone, which have no ImplRef
+ void drop_implied( const std::set< const FRowConstraint * > & gone ,
+                    ModParam issueMod );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// brings v_impl_ref and v_impl_in to the rows that are in v_impl
+
+ void sync_implied( void );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// brings the bounds of "hard_bounds" to the data, by Modification
 
  void set_hard_bounds( ModParam issueMod );
@@ -2125,6 +2369,7 @@ class HQPBlock : public HQPLevelBlock
  Vec_double v_d;                    ///< the d_p, one after the other
  Vec_double v_we;                   ///< the weights of the equality rows
  Vec_double v_wi;                   ///< the weights of the inequality rows
+ std::vector< unsigned char > v_tol_form;  ///< their forms, empty if all 0
 
  std::vector< Index > v_eq_start;   ///< first equality row of each level
  std::vector< Index > v_in_start;   ///< first inequality row of each level
@@ -2149,7 +2394,29 @@ class HQPBlock : public HQPLevelBlock
  std::list< FRowConstraint > v_link;  ///< the rows of the group "link"
  std::list< FRowConstraint > v_cuts;  ///< the rows of the group "hard_cuts"
  std::list< FRowConstraint > v_lazy;  ///< the rows of the group "hard_lazy"
+ std::list< FRowConstraint > v_impl;  ///< the rows of "hard_implied"
  std::vector< BoxConstraint > v_hbox;  ///< the bounds of "hard_bounds"
+
+ /// an implied row of a term of a nonlinear hard row
+ struct ImplRef
+ {
+  std::list< FRowConstraint >::iterator row;  ///< the row in v_impl
+  const FRowConstraint * addr;  ///< its address
+  Index r;       ///< the nonlinear row, in the order of nl_row()
+  Index slot;    ///< as in ImplCand
+  double scale;  ///< the factor its coefficients were divided by
+  bool exact;    ///< false if a tangent at a point
+  Index age = 0;  ///< the calls in a row at which it has been inactive
+  };
+
+ /// the implied rows in v_impl, in no order
+ std::vector< ImplRef > v_impl_ref;
+
+ /// for each nonlinear hard row, in the order of nl_row(), 1 for each
+ /// slot with its implied row in v_impl (empty if none)
+ std::vector< std::vector< char > > v_impl_in;
+
+ bool f_impl = false;  ///< true if the implied rows are separated
 
  /// a cut of a nonlinear hard row
  struct CutRef

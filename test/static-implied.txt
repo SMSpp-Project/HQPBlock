@@ -1,0 +1,17 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - static-implied.txt  - - - - - - - - - - - - - -
+#
+# The static_constraints of an HQPBlock whose nonlinear hard rows are cuts,
+# with the implied rows of the terms of the sum-exp and p-norm ones, lazy
+# [see HQPBlock::generate_abstract_constraints()], which the unit test
+# gives to one.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<int>  # exact type of the Configuration object
+65  # bit 1: the quadratic hard rows as cuts, bit 64: the implied rows
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - END static-implied.txt  - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

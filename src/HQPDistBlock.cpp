@@ -1274,10 +1274,14 @@ void HQPDistBlock::set_coupling_state( Index p , HQPBlock::level_state st ,
     }
    else {
     double val = 0;
-    if( st == HQPBlock::kFixed )
+    if( st == HQPBlock::kFixed ) {
+     const auto & tf = f_central.get_ineq_tol_form();
      val = eq ? v[ i - f_central.get_eq_start( p ) ]
-              : ( 1 + rel ) * w[ i - f_central.get_ineq_start( p ) ]
-                + tol;
+              : HQPBlock::fixed_slack( w[ i - f_central.get_ineq_start( p ) ] ,
+                                       tol , rel , tf.empty() ? 0 : tf[ i ] ,
+                                       f_central.get_wi()[ i ] ,
+                                       f_central.get_d()[ i ] );
+     }
     if( var.is_fixed() )
      var.is_fixed( false , issueMod );
     var.set_value( val );

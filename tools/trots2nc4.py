@@ -39,8 +39,21 @@
 #    MPS format, its value at the solution of TROTS in HQPPoint (variable     #
 #    Value).                                                                  #
 #                                                                             #
-#    Usage: trots2nc4.py [--eps <e>] [--soft | --weighted] <case.mat>         #
-#                        <out.nc4>                                            #
+#    With --ltcp-log, the LTCP rows are written in the logarithmic form of    #
+#    Erasmus-iCycle: a constraint f <= u as sum_i exp(z_i - log u) <= m, an   #
+#    objective as sum_i exp(z_i - rho) <= m with the column rho = log t in    #
+#    place of t, whose task is rho <= log s, with z_i = -alpha (d_i - d_p),   #
+#    so that each term is of the order of 1 at the optimum; the margin of     #
+#    the task (IneqTolForm 1, see HQPBlock::fixed_slack()) is then t <= (1 +  #
+#    delta) t*, as in the two-phase epsilon-constraint method, while with     #
+#    --tol-on-value each other task gets the margin delta |t*| on its value   #
+#    (IneqTolForm 2) rather than on its excess over s. A case with no LTCP is #
+#    refused with --ltcp-log, and an LTCP objective sharing its priority with #
+#    others is converted with a warning, the level then minimising the sum of #
+#    (rho - log s)_+^2 and of the squares of the others.                      #
+#                                                                             #
+#    Usage: trots2nc4.py [--eps <e>] [--soft | --weighted] [--ltcp-log]       #
+#                        [--tol-on-value] <case.mat> <out.nc4>                #
 #                                                                             #
 #    Requires numpy, scipy, h5py and netCDF4, and npz2nc4.py alongside.       #
 #                                                                             #
@@ -50,6 +63,7 @@
 # --------------------------------------------------------------------------- #
 
 import argparse
+import sys
 
 import h5py
 import numpy as np
@@ -220,9 +234,18 @@ def main():
     kind.add_argument('--weighted', action='store_true',
                       help='the weighted sum of the objectives, as the '
                       'Linear Program of an AbstractBlock')
+    ap.add_argument('--ltcp-log', action='store_true',
+                    help='the LTCP rows in the logarithmic form, an '
+                    'objective on the column log t')
+    ap.add_argument('--tol-on-value', action='store_true',
+                    help='the margin of the tasks on their values rather '
+                    'than on their excess (IneqTolForm 2)')
     ap.add_argument('mat')
     ap.add_argument('nc4')
     a = ap.parse_args()
+    if a.weighted and (a.ltcp_log or a.tol_on_value):
+        raise ValueError('--ltcp-log and --tol-on-value are of the '
+                         'lexicographic problem, not of --weighted')
 
     f = h5py.File(a.mat, 'r')
     st = 'problem' if a.weighted else 'problem_lex'
@@ -286,6 +309,20 @@ def main():
             e['rhs'] = None if s is None else float(s[0])
             objs.append(e)
 
+    # the LTCP in the logarithmic form: there must be some, and an
+    # objective had better be alone in its priority
+    if a.ltcp_log:
+        if not any(e['kind'] == 'ltcp' for e in cons + objs):
+            raise ValueError(f'{a.mat} has no LTCP, nothing to write in '
+                             f'the logarithmic form')
+        for e in objs:
+            e['log'] = e['kind'] == 'ltcp'
+            if e['log'] and sum(o['prio'] == e['prio'] for o in objs) > 1:
+                print(f'{a.mat}: warning: the LTCP "{e["name"]}" shares '
+                      f'priority {e["prio"]} with other objectives, whose '
+                      f'balance the logarithmic form changes',
+                      file=sys.stderr)
+
     # the columns: x, then a t for each objective of more than one row
     mats = {}
     for e in cons + objs:
@@ -316,6 +353,8 @@ def main():
                 X[e['t']] = quad_value(f, mats, e['data'], x)
             elif e['conic']:
                 X[e['t']] = conic_value(e, mats, x)
+                if e.get('log'):
+                    X[e['t']] = np.log(X[e['t']])
             elif e['t'] is not None:
                 Ae, be = mats[e['data']]
                 dose = Ae @ x + be
@@ -337,11 +376,26 @@ def main():
         """the LTCP of e as the sum-exp hard row (1/m) sum_i exp(-alpha
         (d_i - d_p)) - t <= u, its gEUD as the p-norm hard row m^(-1/a)
         ||d||_a - t <= u (the gEUD of nonnegative doses), t the column t
-        (none if None)"""
+        (none if None); with --ltcp-log, the LTCP as sum_i exp(-alpha (d_i -
+        d_p) - log u) <= m if t is None, as sum_i exp(-alpha (d_i - d_p) -
+        rho) <= m on the column rho = log t otherwise"""
         A, b = mats[e['data']]
         m = A.shape[0]
         L = rows(sp.csr_matrix((1, n)), t, -1.0)
-        if e['kind'] == 'ltcp':
+        if e['kind'] == 'ltcp' and a.ltcp_log:
+            dp, alpha = e['par'][:2]
+            z = -alpha * (b - dp)
+            if t is None:
+                if not u > 0:
+                    raise ValueError(f'{a.mat}: the LTCP "{e["name"]}" is '
+                                     f'bounded by {u}, which has no log')
+                S, z = rows(-alpha * A), z - np.log(u)
+            else:
+                S = rows(-alpha * A, t, -1.0)
+            for v, w in zip(se, (S, z, np.ones(m), sp.csr_matrix((1, N)),
+                                 float(m))):
+                v.append(w)
+        elif e['kind'] == 'ltcp':
             dp, alpha = e['par'][:2]
             for v, w in zip(se, (rows(-alpha * A), -alpha * (b - dp),
                                  np.full(m, 1.0 / m), L, u)):
@@ -390,6 +444,7 @@ def main():
     w = [np.ones(C[0].shape[0])]
 
     # level k: the objectives of the k-th priority
+    forms = []  # the IneqTolForm of each row of the levels
     for prio in sorted({e['prio'] for e in objs}):
         Ck, dk, wk = [], [], []
         for e in (e for e in objs if e['prio'] == prio):
@@ -406,8 +461,15 @@ def main():
                 big = abs(A).sum(axis=1).max()
                 if not e['conic'] and big > 0:  # no dose: weight 1
                     wg = 1.0 / big
-            wk.append(np.full(1 if e['t'] is not None else
-                              mats[e['data']][0].shape[0], wg))
+            nr = 1 if e['t'] is not None else mats[e['data']][0].shape[0]
+            wk.append(np.full(nr, wg))
+            forms += [1 if e.get('log') else 2 if a.tol_on_value else 0] * nr
+            if e.get('log'):
+                if not s > 0:
+                    raise ValueError(f'{a.mat}: the LTCP "{e["name"]}" has '
+                                     f'the sufficient value {s}, which has '
+                                     f'no log')
+                s = np.log(s)
             if e['t'] is None:
                 A, b = mats[e['data']]
                 Ck.append(sg * rows(A))
@@ -438,6 +500,12 @@ def main():
                      sp.vstack(pn[4], format='csr') if pn[4] else
                      sp.csr_matrix((0, N)), np.array(pn[5])))
 
+    if any(forms):
+        with Dataset(a.nc4, 'a') as g:
+            v = g['Block_0'].createVariable('IneqTolForm', 'i1',
+                                            ('NumIneqRows',))
+            v[:] = np.array(forms, dtype=np.int8)
+
     if X is not None:
         with Dataset(a.nc4, 'a') as g:
             r = g.createGroup('HQPPoint')
@@ -450,7 +518,9 @@ def main():
           f'{len(se[4])} sum-exp, {len(pn[5])} p-norm), '
           f'{P} levels, '
           f'{sum(M.shape[0] for M in C)} rows, '
-          f'{sum(M.nnz for M in C + H)} non-zeros')
+          f'{sum(M.nnz for M in C + H)} non-zeros'
+          + (f', {sum(e["kind"] == "ltcp" for e in cons + objs)} LTCP '
+             f'in the logarithmic form' if a.ltcp_log else ''))
 
 
 if __name__ == '__main__':

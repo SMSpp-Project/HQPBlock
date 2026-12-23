@@ -135,7 +135,8 @@ namespace SMSpp_di_unipi_it
  * with its status, its value, the iterations of the inner Solver and the
  * seconds (wall clock) spent on it and, if the Block is an HQPBlock, the
  * passes of separation [see HQPBlock::get_num_separations()] and the lazy
- * hard rows and the cuts in the model at its end. */
+ * hard rows and the cuts in the model at its end, and the implied rows of
+ * the terms if it separates them [see HQPBlock::has_implied()]. */
 
 class HQPSolver : public Solver
 {
@@ -415,8 +416,8 @@ class HQPSolver : public Solver
   * there is no HQPBlock or no inner Solver), the solutions of the levels
   * before that one being available. A level solved with kOK whose solution
   * violates a nonlinear hard row imposed by cuts, or a lazy linear hard
-  * row out of the model, beyond the tolerance of the separation [see
-  * HQPBlock::cut_rows_hold()], e.g., because the loop of
+  * row or an implied row out of the model, beyond the tolerance of the
+  * separation [see HQPBlock::cut_rows_hold()], e.g., because the loop of
   * solves of the inner Solver has stopped at its largest number of passes,
   * counts as solved with kStopIter. An exception thrown by an inner
   * Solver (e.g., one that does not apply to the HQPBlock) is passed on,

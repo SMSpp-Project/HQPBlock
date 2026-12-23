@@ -39,7 +39,16 @@ being relaxed until their turn. The linear hard inequality
 rows can also be lazy, i.e., each one enters the model only once the
 current `x` violates it, the most violated first, which pays when they are
 many and few of them are active at the optimum (e.g., the dose of each
-voxel below the maximum of its structure in a case of TROTS).
+voxel below the maximum of its structure in a case of TROTS); the terms of
+a violated sum-exp or p-norm row can bring in, in the same lazy way, the
+linear rows that each of them implies alone (e.g., the dose of each voxel
+of an LTCP constraint above the bound that its term implies), and in the
+lifted formulation the cuts of a row can be those of its most violated
+terms covering a given fraction of its excess. The margin left to an
+inequality row when its slack is fixed can be relative to its excess (the
+default), to its value, or to the value of which the row is the logarithm,
+which with the LTCP of TROTS in the logarithmic form is the margin of the
+two-phase epsilon-constraint method of Erasmus-iCycle.
 
 The classical approach solves each level in the null space of the equality
 tasks of the higher ones, and therefore it faces a different QP at each
