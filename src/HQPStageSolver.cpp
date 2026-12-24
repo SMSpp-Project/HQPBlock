@@ -110,15 +110,16 @@ void HQPStageSolver::set_Block( Block * block )
  // get_var_solution() writes, is there whatever the other Solver are
  auto hb = dynamic_cast< HQPBlock * >( block );
  if( hb && hb->get_x().empty() ) {
-  const bool owned = hb->is_owned_by( f_id );
-  if( ( ! owned ) && ( ! hb->lock( f_id ) ) )
+  // the Block is given back also if generating its abstract representation
+  // throws
+  BlockLock lck( hb , f_id );
+  if( ! lck )
    throw( std::runtime_error( "HQPStageSolver::set_Block: unable to lock "
 			      "the Block" ) );
   hb->generate_abstract_variables();
   hb->generate_abstract_constraints();
   hb->generate_objective();
-  if( ! owned )
-   hb->unlock( f_id );
+  lck.unlock();
   }
  }
 

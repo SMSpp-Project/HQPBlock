@@ -277,6 +277,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `HQPStageSolver::set_Block()` gives the lock of the `HQPBlock` back
+  also when generating its abstract representation throws (by the
+  `BlockLock` of SMS++)
+
 - the separation of a lifted sum-exp or quadratic row takes the cut of a
   term at its value when the one at the room that the linear row leaves
   the term does not cut the point off: with that room far below the value
