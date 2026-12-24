@@ -50,6 +50,8 @@ add_test(NAME ${modName}_unit_test_radial
                  ../data/nc4/radial8_N010_s000.nc4
                  ../data/nc4/radial8_N010_s001.nc4
                  ../data/nc4/radial8_N010_s002.nc4
+                 ../data/nc4/radial8_N010_s040.nc4
+                 ../data/nc4/radial8_N010_s041.nc4
                  ../data/nc4/radial8_N010_s085.nc4
                  ../data/nc4/radial8_N010_s086.nc4
                  ../data/nc4/radial8_N020_s000.nc4

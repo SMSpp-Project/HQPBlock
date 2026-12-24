@@ -155,17 +155,36 @@ namespace SMSpp_di_unipi_it
  *
  * The working set and \f$ \mathcal{V} \f$ of the last compute() are kept:
  * with intWarmStart == 1 the next compute() first solves the subproblem with
- * the rows active at its starting point and those of the previous working
- * set (by their index in the HQPBlock) and with the previous \f$ \mathcal{V}
+ * the equality rows and those of the previous working set \f$ \mathcal{W}'
+ * \f$ (by their index in the HQPBlock) and with the previous \f$ \mathcal{V}
  * \f$, and starts from its solution if it satisfies all the rows, from its
  * starting point otherwise; e.g., the same level in the next step of a
- * Model Predictive Control. With intWarmStart == 2 it first tries them
- * shifted by one stage, since stage \f$ k \f$ of a step of a Model
+ * Model Predictive Control. The rows active at the starting point are not
+ * in this subproblem: they are active at a point that is left, and with
+ * those of \f$ \mathcal{W}' \f$ they may meet at no point (the subproblem
+ * is then inconsistent), while the method only needs a feasible point at
+ * which the rows of its working set are active, as those of \f$
+ * \mathcal{W}' \f$ are at the solution. With intWarmStart == 2 it first
+ * tries them shifted by one stage, since stage \f$ k \f$ of a step of a Model
  * Predictive Control is stage \f$ k + 1 \f$ of the previous one: the \f$ \pi
  * \f$-th inequality row of level \f$ q \f$ of stage \f$ k \f$ takes the state
  * of the \f$ \pi \f$-th one of stage \f$ k + 1 \f$ if the two stages have as
  * many of them, and keeps its own otherwise (e.g., the rows of the last
- * stage); if this fails, it tries them by index as with 1.
+ * stage); if this fails, it tries them by index as with 1. With
+ * intWarmRepair == k > 0, if the solution of the subproblem by index is
+ * not feasible but the subproblem is consistent, the rows that it violates
+ * enter the working set and the subproblem is solved again, up to k times,
+ * before the starting point is taken (the rows that the solution violates
+ * are those that a step towards it would meet). With intWarmStart == 2
+ * only the attempt by index is repaired: the shifted one is taken only if
+ * it needs no repair. A feasible solution of either attempt is not taken
+ * if its objective is above that of the starting point (by more than
+ * 1e-12 relative), unless the starting point violates some row: the method
+ * only descends, and the rows of a working set that keeps it above are not
+ * active at the optimum, each costing a step and a subproblem to leave the
+ * working set (e.g., a level whose tasks hold at the starting point, the
+ * solution of the level before and the center of the regularization in a
+ * cascade, which is then the solution of the level too).
  *
  * The data are read through the methods of the HQPBlock (the matrices, the
  * right-hand sides, the weights, the regularization and its center, the
@@ -212,6 +231,7 @@ class HQPStageSolver : public Solver
   intIncremental ,  ///< recompute only the stages whose data changed
   intRankQR ,       ///< rank decisions by QR with column pivoting
   intResUpdate ,    ///< residuals of the rows updated along the steps
+  intWarmRepair ,   ///< rows violated by the warm start added to it
   intLastHQPSSPar  ///< first allowed int parameter for derived classes
   };
 
@@ -472,6 +492,10 @@ class HQPStageSolver : public Solver
  void set_Block( Block * block ) override;
 
  /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ using Solver::set_par;  // restore the hidden overloaded methods
+ using Solver::get_int_par;
+ using Solver::get_dbl_par;
+
  /// sets the int parameters of HQPStageSolver
  /** Sets the int parameters specific of HQPStageSolver:
   *
@@ -485,7 +509,10 @@ class HQPStageSolver : public Solver
   *   \mathcal{W} \cap \mathcal{W}' | / | \mathcal{W} \cup \mathcal{W}' | \f$
   *   ("same" the previous one \f$ \mathcal{W}' \f$ by index, "shifted" by
   *   the shift above, "moved" by the shift alone, without the rows that keep
-  *   their own state); the other values are rejected;
+  *   their own state); with 1 and 2, the solution of an attempt is taken
+  *   if it satisfies all the rows and its objective is not above that of
+  *   the starting point (with intLogVerb >= 2 the log says when it is);
+  *   the other values are rejected;
   *
   * - intIncremental [1]: 0, each subproblem runs the recursion of StageEQP
   *   over all the stages; 1, only the stages whose data differ from those
@@ -521,6 +548,15 @@ class HQPStageSolver : public Solver
   *   again), so that the optimality is decided on exact residuals; the
   *   rounding of the updates may change the steps on degenerate levels,
   *   and hence the iterations, not the solution but for rounding;
+  *
+  * - intWarmRepair [0]: 0, a warm start whose solution violates some row
+  *   is rejected; \f$ k > 0 \f$, the rows that it violates enter the
+  *   working set and the subproblem is solved again, up to \f$ k \f$
+  *   times, the attempt by index only with intWarmStart == 2 [see the
+  *   general notes], the repaired solution being taken under the same
+  *   test of its objective as that of intWarmStart; each solve counts as
+  *   an iteration, and with intLogVerb >= 1 the log says how many were
+  *   taken;
   *
   * - intMaxIter [10000]: the maximum number of subproblems solved by a
   *   compute(), after which it stops with kStopIter;
@@ -670,6 +706,14 @@ class HQPStageSolver : public Solver
 
  [[nodiscard]] bool warm_shifted( void ) const { return( f_shifted ); }
 
+ /// returns the times that working set was repaired
+ /** Returns the times that the working set of the previous one was solved
+  * again with the rows that its solution violates, before the last
+  * compute() started from the solution [see intWarmRepair], 0 if it did
+  * not start from it. */
+
+ [[nodiscard]] int warm_repaired( void ) const { return( f_repaired ); }
+
  /// returns the times the residuals were computed anew by the last compute()
  /** Returns the times the residuals of the rows were computed anew by the
   * last compute() with intResUpdate > 0 [see set_par()], 0 otherwise. */
@@ -699,7 +743,7 @@ class HQPStageSolver : public Solver
    return( 1 );
   if( par == intMaxIter )
    return( 10000 );
-  if( par == intResUpdate )
+  if( ( par == intResUpdate ) || ( par == intWarmRepair ) )
    return( 0 );
   return( Solver::get_dflt_int_par( par ) );
   }
@@ -727,6 +771,8 @@ class HQPStageSolver : public Solver
    return( f_rank_qr );
   if( par == intResUpdate )
    return( f_res_update );
+  if( par == intWarmRepair )
+   return( f_warm_repair );
   if( par == intMaxIter )
    return( f_max_iter );
   if( par == intLogVerb )
@@ -760,6 +806,8 @@ class HQPStageSolver : public Solver
    return( intRankQR );
   if( name == "intResUpdate" )
    return( intResUpdate );
+  if( name == "intWarmRepair" )
+   return( intWarmRepair );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -783,7 +831,8 @@ class HQPStageSolver : public Solver
  [[nodiscard]] const std::string &
  int_par_idx2str( idx_type idx ) const override {
   static const std::string pars[] = { "intWarmStart" , "intIncremental" ,
-				      "intRankQR" , "intResUpdate" };
+				      "intRankQR" , "intResUpdate" ,
+				      "intWarmRepair" };
   if( ( idx >= intWarmStart ) && ( idx < intLastHQPSSPar ) )
    return( pars[ idx - intWarmStart ] );
   return( Solver::int_par_idx2str( idx ) );
@@ -906,6 +955,7 @@ class HQPStageSolver : public Solver
  int f_incremental = 1;     ///< intIncremental
  int f_rank_qr = 1;         ///< intRankQR
  int f_res_update = 0;      ///< intResUpdate
+ int f_warm_repair = 0;     ///< intWarmRepair
  int f_max_iter = 10000;    ///< intMaxIter
  int f_verb = 0;            ///< intLogVerb
  double f_rank_tol = 0;     ///< dblRankTol
@@ -968,6 +1018,7 @@ class HQPStageSolver : public Solver
  bool f_has_sol = false;  ///< a solution is there
  bool f_warm = false;     ///< the last compute() started warm
  bool f_shifted = false;  ///< from the working set shifted by one stage
+ int f_repaired = 0;      ///< times the working set was repaired
  long f_n_refresh = 0;    ///< the residuals computed anew in it
  long f_iter = 0;         ///< the subproblems solved in it
  double f_incons = 0;     ///< the largest inconsistency in it

@@ -223,6 +223,10 @@ class HQPDAQPSolver : public HQPSolver
  void set_Block( Block * block ) override;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ using HQPSolver::set_par;  // restore the hidden overloaded methods
+ using HQPSolver::get_int_par;
+ using HQPSolver::get_dbl_par;
+
  /// sets the int parameters of HQPDAQPSolver
  /** Sets the int parameters of HQPDAQPSolver, besides those of HQPSolver:
   *

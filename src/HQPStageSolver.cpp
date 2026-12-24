@@ -622,6 +622,12 @@ void HQPStageSolver::set_par( idx_type par , int value )
 				  "intResUpdate" ) );
    f_res_update = value;
    break;
+  case( intWarmRepair ):
+   if( value < 0 )
+    throw( std::invalid_argument( "HQPStageSolver::set_par: negative "
+				  "intWarmRepair" ) );
+   f_warm_repair = value;
+   break;
   case( intIncremental ):
   case( intRankQR ):
    if( ( value < 0 ) || ( value > 1 ) )
@@ -1198,6 +1204,7 @@ int HQPStageSolver::compute( bool changedvars )
  f_has_sol = false;
  f_warm = false;
  f_shifted = false;
+ f_repaired = 0;
  f_n_refresh = 0;
  f_iter = 0;
  f_incons = 0;
@@ -1410,14 +1417,24 @@ int HQPStageSolver::compute( bool changedvars )
  // the working set and the violated tasks of the previous compute(), first
  // shifted by one stage with intWarmStart 2; if the subproblem they give is
  // solved by a feasible point, the first iteration starts there with its
- // solution, and with the solution itself if it violates the same tasks
+ // solution, and with the solution itself if it violates the same tasks;
+ // the rows active at z are not in it, since z is left: they are those of
+ // another point, and with the previous working set they may meet nowhere;
+ // nor is a solution whose objective is above that of a feasible z
  bool reuse = false;
  const bool prev = ( f_ws_level == f_p );
  if( f_warm_start && prev ) {
   const double inc0 = f_incons;
   double incw = 0;
+  const double phi_z = start_violated ? 0 : level_objective( z );
+  auto no_worse = [ & ]( const Vec & x ) {
+   return( start_violated || ( level_objective( x ) <=
+			       phi_z + 1e-12 * ( 1 + std::abs( phi_z ) ) ) );
+   };
   for( int sh = ( f_warm_start == 2 ) ; sh >= 0 ; --sh ) {
-   auto wtry = work;
+   std::vector< char > wtry( v_hard.size() , 0 );
+   for( Index t = 0 ; t < v_hard.size() ; ++t )
+    wtry[ t ] = v_hard[ t ].eq;
    for( auto i : sh ? shift_rows( v_W ) : v_W )
     if( ( i < nin ) && ( hard_of[ i ] != Inf< Index >() ) )
      wtry[ hard_of[ i ] ] = 1;
@@ -1427,12 +1444,34 @@ int HQPStageSolver::compute( bool changedvars )
      vtry[ task_of[ i ] ] = 1;
    f_incons = 0;
    solve_eqp( wtry , vtry , zbar );
+   // the attempt by index, the last one, is repaired: the rows that the
+   // solution violates enter the working set, and the subproblem is solved
+   // again, up to f_warm_repair times
+   int rounds = 0;
+   for( int r = sh ? 0 : f_warm_repair ; ( r > 0 ) &&
+	  ( f_incons <= incons_tol ) && infeasible( zbar , wtry ) ; --r ) {
+    for( Index t = 0 ; t < v_hard.size() ; ++t )
+     if( ( ! v_hard[ t ].eq ) && ( ! wtry[ t ] ) &&
+	 ( slack( t , zbar ) < -tol_of( t ) ) )
+      wtry[ t ] = 1;
+    f_incons = 0;
+    solve_eqp( wtry , vtry , zbar );
+    ++rounds;
+    }
    incw = std::max( incw , f_incons );
    if( ( f_incons <= incons_tol ) && ( ! infeasible( zbar , wtry ) ) ) {
+    if( ! no_worse( zbar ) ) {
+     if( f_log && ( f_verb > 1 ) )
+      *f_log << "HQPStageSolver: level " << f_p << " warm start"
+	     << ( sh ? " shifted" : "" ) << " above the starting point"
+	     << std::endl;
+     continue;
+     }
     z = zbar;
     work = std::move( wtry );
     f_warm = true;
     f_shifted = sh;
+    f_repaired = rounds;
     start_violated = false;
     reuse = ( violated_tasks( z ) == vtry );
     break;
@@ -1745,7 +1784,10 @@ int HQPStageSolver::compute( bool changedvars )
  if( f_log && f_verb )
   *f_log << "HQPStageSolver: level " << f_p << " status " << f_status
 	 << " iterations " << f_iter
-	 << ( f_warm ? ( f_shifted ? " (warm, shifted)" : " (warm)" ) : "" )
+	 << ( f_warm ? ( f_shifted ? " (warm, shifted)" :
+			 f_repaired ? " (warm, repaired " +
+					std::to_string( f_repaired ) + ")" :
+			 " (warm)" ) : "" )
 	 << ( upd ? " refreshes " + std::to_string( f_n_refresh ) : "" )
 	 << " stages " << f_steps << " QR " << f_n_qr << " SVD " << f_n_svd
 	 << " |W| " << v_W.size() << " |V| " << v_V.size() << " inconsistency "

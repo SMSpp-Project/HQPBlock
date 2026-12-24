@@ -84,6 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   updates the residuals of the tasks of the level and the slacks of the
   hard rows along the steps, computing them anew every `k` steps and where
   the multipliers are read; `get_num_refresh()` counts them
+- `intWarmRepair` of `HQPStageSolver`, 0 by default: with `k > 0`, if the
+  solution of the subproblem of the previous working set violates some
+  rows, these enter it and the subproblem is solved again, up to `k`
+  times, rather than the warm start being rejected (with `intWarmStart` 2,
+  the attempt by index only); `warm_repaired()` says how many times, e.g.,
+  a step of the radial Model Predictive Control with the horizon 10 takes
+  11 iterations rather than 56
 - `intWarmStart` 2 of `HQPStageSolver`: a `compute()` first tries the
   working set and the violated tasks of the previous one shifted by one
   stage, as in the next step of a Model Predictive Control, then by index;
@@ -142,6 +149,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the warm start of `HQPStageSolver` (`intWarmStart` 1 and 2, also
+  repaired by `intWarmRepair`) is left if the objective of the level at
+  its solution is above that at the starting point (by more than 1e-12
+  relative), unless the starting point violates some row: the rows of the
+  previous working set that keep it above are not active at the optimum,
+  and each one costs a step and a subproblem to leave the working set;
+  e.g., on a level whose tasks hold at the solution of the level before,
+  the center of the regularization, which then solves it, so that the step
+  `radial8_N010_s041` of the radial Model Predictive Control reached from
+  `radial8_N010_s040` takes 40 iterations rather than 56 (39 from
+  scratch), and 8 rather than 24 with `intWarmRepair` 1; the unit test
+  also solves each pair of consecutive steps from scratch, and this pair
+  too
 - the search along the step of `HQPStageSolver`
   (`HQPStageSolver::piecewise_min()`, now public) takes the breakpoints in
   order from a heap and updates the slope across them, in O(l + j log l)
@@ -198,6 +218,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the separation of a lifted sum-exp or quadratic row takes the cut of a
+  term at its value when the one at the room that the linear row leaves
+  the term does not cut the point off: with that room far below the value
+  of the term, the cut was where the term is flat, the same at each pass,
+  and the separation stopped with the point still violating the row (the
+  lifted formulation of the conic hierarchy of `batch-qcqp` with DAQP, its
+  level 0 at 6.89 rather than 9.82 and level 1 infeasible)
+- `HQPSolver`, `HQPDAQPSolver` and `HQPStageSolver` keep in view all the
+  `set_par()` and `get_*_par()` of their base, by index and by name, which
+  those they redefine hid when the class is the static type of the call
+  (e.g., `set_par( "intMaxIter" , 5 )` did not compile); `HQPBlock` and
+  `HQPDistBlock` keep in view `Block::load( const std::string & , char )`,
+  which their `load()` from memory hid
+
+- the separation of `HQPBlock` takes the cut at x when that at the boundary
+  point is not finite (the search may end where the row is NaN), and a row
+  whose cut is lost for not being finite no longer counts as having all
+  its cuts in the model, so that `cut_rows_hold()` does not accept it
+  violated; before, with one cut per call such a row got no cut at all
+
 - `HQPDAQPSolver` fixes the slack of an equality row of a level solved up
   to the primal tolerance of DAQP on either side rather than at its value
   itself, at which, when the rows of the levels solved put x on the
@@ -211,12 +251,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it was written where the compiler evaluates from the right (e.g., MSVC);
   the unit test prints what differs when `HQPDAQPSolver` after changes
   of the data and a new one on the changed data disagree
-
-- the separation of `HQPBlock` takes the cut at x when that at the boundary
-  point is not finite (the search may end where the row is NaN), and a row
-  whose cut is lost for not being finite no longer counts as having all
-  its cuts in the model, so that `cut_rows_hold()` does not accept it
-  violated; before, with one cut per call such a row got no cut at all
 
 - `tools/trots2nc4.py` reads a sparse matrix of zeros, which MATLAB stores
   without its data, weights 1 the maximum of a structure that gets no
@@ -232,6 +266,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upper bound of the latter, which is not that value for a Solver that
   only bounds it (e.g., a `LagrangianDualSolver`, whose levels were then
   not scaled)
+
+- the warm start of `HQPStageSolver` solves the subproblem of the previous
+  working set and of the equality rows alone, rather than with the rows
+  active at the starting point too, which are those of a point that is left
+  and with the others may meet at no point: the warm start was then always
+  rejected, e.g., a step of a Model Predictive Control of 8 robots solved
+  again from its own working set took 693 iterations at level 4 instead
+  of 1
 
 ## [0.2.0] - 2026-11-16
 
