@@ -966,18 +966,75 @@ class HQPBlock : public HQPLevelBlock
   * linear in \f$ b_{ik} \f$, so that they survive all the changes of the
   * data [see set_hard_se() and the others].
   *
+  * A term of a sum-exp or quadratic row may get \f$ n_t > 1 \f$ tangents
+  * at a call (below), at \f$ \bar{z} + j h \f$ (\f$ \bar{x}_j + j h \f$)
+  * for \f$ j = 0 , -1 , 1 , -2 , \dots \f$, the negative \f$ j \f$
+  * towards the smaller values of the term, i.e., an outer approximation
+  * of the term by \f$ n_t \f$ pieces at once: \f$ h \f$ is given, or,
+  * if 0, it is \f$ ( 8 \varepsilon / \phi'' )^{1/2} \f$, \f$ \phi'' =
+  * c_{ik} e^{\bar{z}} \f$ (at most 1) or \f$ ( Q_i )_{jj} \f$ the second
+  * derivative of the term and \f$ \varepsilon = \tau \max\{ 1 , | f | ,
+  * | s | \} \f$ its tolerance, the step at which the gap between the term
+  * and the larger of two tangents, at most \f$ \phi'' h^2 / 8 \f$, is
+  * within the tolerance. The cuts in the space of the terms converge term
+  * by term, and these take more of the curve of each term at each pass,
+  * as a cone does in one row.
+  *
+  * With the aggregate (bit 4 of the method), the terms of a lifted
+  * sum-exp or quadratic row are active, cut in the space of their
+  * columns, once one of them is chosen as above, and a term not active
+  * is a candidate only if \f$ f \geq \mu ( u_i - l_i^\top x ) / m_i \f$,
+  * \f$ m_i \f$ the terms of the row, i.e., if it is worth at least \f$
+  * \mu \f$ times the mean share of the room of the terms; the others,
+  * the set \f$ N \f$, stay in \f$ x \f$ in one cut, that of the row with
+  * the active terms in their columns, if violated beyond \f$ \tau \f$,
+  *
+  * \f[
+  *   \sum_{k \notin N} s_{ik} + \sum_{k \in N} c_{ik} e^{\bar{z}_k +
+  *   \delta} ( 1 + z_k - \bar{z}_k - \delta ) + l_i^\top x \leq u_i \;\;,
+  * \f]
+  *
+  * \f$ \delta = 0 \f$, or, with the boundary point, \f$ \delta = \log( B
+  * / G ) \f$ if \f$ B > 0 \f$ and \f$ G > B \f$, \f$ G \f$ the value of
+  * the terms in \f$ N \f$ and \f$ B \f$ the room that the linear row
+  * leaves them (and \f$ \bar{x}_j \f$ times \f$ ( B / G )^{1/2} \f$ for a
+  * quadratic row), still at \f$ \delta = 0 \f$ if that does not cut the
+  * point off beyond \f$ \tau \f$; it is valid for any \f$ N \f$, each
+  * tangent being below its term, and so below its column, also when the
+  * active terms grow. Its right-hand side shifts with \f$ u_i \f$, and it
+  * goes when \f$ l_i \f$ or \f$ b_i \f$ change. The terms far below the
+  * mean, which in a sum-exp row of many terms are most of them, take no
+  * cut of their own, and the aggregate has no term close to a maximum of
+  * them, which is what slows the cuts in \f$ x \f$ of the whole row.
+  *
+  * With \f$ \theta \f$ adaptive (bit 8 of the method), each lifted
+  * sum-exp or quadratic row has its own \f$ \theta_i \f$, \f$ \theta \f$
+  * at the first call that finds it violated: at each later one, \f$
+  * \theta_i \f$ halves if the row has more than \f$ \gamma m_i \f$ cuts
+  * (the initial ones excepted), else it becomes \f$ ( 1 + \theta_i ) / 2
+  * \f$ if the excess \f$ E_i \f$ of the candidates is more than \f$ ( 1 -
+  * \kappa ) \f$ times that of the call before, i.e., if a pass removed
+  * less than \f$ \kappa \f$ of it, as the cut pools of the solvers of
+  * mixed-integer nonlinear programs do [see get_cover_fraction()].
+  *
   * The parameters come from \p dycc or, if it is not one of the following,
   * from the dynamic_constraints Configuration of the BlockConfig: a
   * SimpleConfiguration< double > is \f$ \tau \f$ (1e-9 if none), a
   * SimpleConfiguration< std::pair< double , int > > is \f$ \tau \f$ and
-  * the bits of the method, 1 for the boundary point and 2 for the
-  * logarithmic form of the sum-exp rows (0 if none), and a
+  * the bits of the method, 1 for the boundary point, 2 for the
+  * logarithmic form of the sum-exp rows, 4 for the aggregate and 8 for
+  * \f$ \theta \f$ adaptive (0 if none), and a
   * SimpleConfiguration< std::vector< double > > is \f$ \tau \f$, the bits,
   * a number \f$ q \geq 0 \f$, a number \f$ a \geq 0 \f$, a tolerance
-  * \f$ \tau_L \geq 0 \f$ and a fraction \f$ \theta \in [ 0 , 1 ] \f$ (the
-  * missing entries taking these defaults, \f$ q = 1 \f$, \f$ a = 0 \f$,
-  * \f$ \tau_L = \tau \f$ and \f$ \theta = 0 \f$); the first two forms have
-  * \f$ \tau_L = \tau \f$ and \f$ \theta = 0 \f$:
+  * \f$ \tau_L \geq 0 \f$, a fraction \f$ \theta \in [ 0 , 1 ] \f$, the
+  * number \f$ n_t \geq 1 \f$ of the tangents of a term, their step \f$ h
+  * \geq 0 \f$, the share \f$ \mu \geq 0 \f$ of the candidate terms, and
+  * the \f$ \kappa \in [ 0 , 1 ] \f$ and \f$ \gamma \geq 0 \f$ of \f$
+  * \theta \f$ adaptive (the missing entries taking these defaults, \f$ q =
+  * 1 \f$, \f$ a = 0 \f$, \f$ \tau_L = \tau \f$, \f$ \theta = 0 \f$, \f$
+  * n_t = 1 \f$, \f$ h = 0 \f$, \f$ \mu = 1 \f$, \f$ \kappa = 0.5 \f$ and
+  * \f$ \gamma = 4 \f$, the last five since 0.9.0); the first two forms
+  * have \f$ \tau_L = \tau \f$ and \f$ \theta = 0 \f$:
   *
   * - \f$ q \f$ is the largest number of cuts that a violated row gets at
   *   each call (all of them if \f$ q = 0 \f$): the \f$ q \f$ most violated
@@ -1446,6 +1503,35 @@ class HQPBlock : public HQPLevelBlock
 
  [[nodiscard]] Index get_lift_first( hard_row_kind k , Index i ) const {
   return( v_lift_first[ nl_row( k , i ) ] );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns true if the term h of the lifted row i of kind k is active
+ /** Returns true if the term \p h of the lifted row i of kind \p k has
+  * been cut in the space of its column since the abstract representation
+  * was generated, i.e., if it is out of the aggregate of the terms (bit 4
+  * of the method [see generate_dynamic_constraints()]); false for all the
+  * terms if the aggregate has not been asked for. */
+
+ [[nodiscard]] bool is_active_term( hard_row_kind k , Index i , Index h )
+  const {
+  const Index r = nl_row( k , i );
+  return( ( r < v_active.size() ) && ( h < v_active[ r ].size() ) &&
+          v_active[ r ][ h ] );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the fraction theta of the lifted row i of kind k
+ /** Returns the fraction \f$ \theta \f$ of the excess of the terms of the
+  * lifted row i of kind \p k that the last call of
+  * generate_dynamic_constraints() covered, when \f$ \theta \f$ is adaptive
+  * (bit 8 of the method [see there]); -1 if it is not, or if the row has
+  * not been violated at a call yet. */
+
+ [[nodiscard]] double get_cover_fraction( hard_row_kind k , Index i ) const
+ {
+  const Index r = nl_row( k , i );
+  return( r < v_theta.size() ? v_theta[ r ] : -1 );
   }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
@@ -2187,6 +2273,38 @@ class HQPBlock : public HQPLevelBlock
                 double & scale , double & alpha );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the step between the tangents of the term h of row i of kind k
+ /** Returns \p h0 if positive, else the step \f$ ( 8 \varepsilon /
+  * \phi''( pt ) )^{1/2} \f$ between two tangents of the term \p h of the
+  * lifted sum-exp or quadratic row i of kind \p k at which the gap
+  * between the term and the larger of the two is at most \p eps, \f$
+  * \phi'' \f$ being its second derivative (\f$ c_{ik} e^{pt} \f$ or \f$
+  * ( Q_i )_{jj} \f$), at most 1 for a sum-exp row; 0 if not finite. */
+
+ [[nodiscard]] double tangent_step( hard_row_kind k , Index i , Index h ,
+                                    double pt , double eps , double h0 )
+  const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the aggregate cut of the terms not active of the lifted row i
+ /** Puts in \p cf and \p rhs the aggregate cut of the lifted sum-exp or
+  * quadratic row i of kind \p k at \p x [see
+  * generate_dynamic_constraints()], with the columns of the active terms
+  * and the tangents of the others at \f$ \bar{z} + sh \f$ (sum-exp) or
+  * at \f$ sh \, \bar{x}_j \f$ (quadratic), divided by \f$ \max\{ 1 , \|
+  * \cdot \|_\infty \} \f$ of its coefficients in x, the factor in \p
+  * scale; false if not finite. */
+
+ bool aggregate_cut( hard_row_kind k , Index i , const Vec_double & x ,
+                     double sh , LinearFunction::v_coeff_pair & cf ,
+                     double & rhs , double & scale );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// true if the nonlinear hard row r (as nl_row()) has an aggregate cut
+
+ [[nodiscard]] bool has_aggregate( Index r ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// the initial cuts of the nonlinear hard rows, in v_cuts
  /** Puts in v_cuts (before it becomes the group "hard_cuts") the \p h
   * initial cuts of each nonlinear hard row imposed by cuts [see
@@ -2457,6 +2575,16 @@ class HQPBlock : public HQPLevelBlock
  /// for each nonlinear hard row, in the order of nl_row(), the column j of
  /// x of each term of a lifted quadratic row (empty for the others)
  std::vector< std::vector< Index > > v_lift_x;
+
+ /// for each nonlinear hard row, in the order of nl_row(), whether each
+ /// term of a lifted row is out of the aggregate (empty if no aggregate)
+ std::vector< std::vector< char > > v_active;
+
+ /// for each nonlinear hard row, in the order of nl_row(), the adaptive
+ /// theta (-1 before the first call that violates it) and the excess of
+ /// its terms at the last call
+ Vec_double v_theta;
+ Vec_double v_excess;
 
  int f_lift_bits = 0;  ///< the bits of the lifted formulation, if any
 

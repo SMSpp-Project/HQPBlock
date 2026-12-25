@@ -5634,6 +5634,296 @@ static void test_cover( void )
  }
 
 /*--------------------------------------------------------------------------*/
+// the cuts of block with the auxiliary column j, of coefficient negative
+// (those of its term) or positive (the aggregates), as the coefficients
+// of x and the right-hand side divided by the absolute value of that of j
+
+struct AuxCut
+{
+ Vec g;       ///< the coefficients of x
+ double rhs;  ///< the right-hand side
+ };
+
+static std::vector< AuxCut > aux_cuts( const HQPBlock & block , Index j ,
+                                       bool term )
+{
+ std::vector< AuxCut > out;
+ const auto * a = & block.get_lift_vars()[ j ];
+ const auto * bx = block.get_x().data();
+ const Index n = block.get_x().size();
+ for( const auto & c : block.get_cut_rows() ) {
+  const auto lf = static_cast< const LinearFunction * >( c.get_function() );
+  double ca = 0;
+  for( const auto & vc : lf->get_v_var() )
+   if( vc.first == a )
+    ca = vc.second;
+  if( ( ca == 0 ) || ( ( ca < 0 ) != term ) )
+   continue;
+  AuxCut ac{ Vec( n , 0 ) , c.get_rhs() / std::abs( ca ) };
+  for( const auto & vc : lf->get_v_var() ) {
+   const auto p = static_cast< const ColVariable * >( vc.first );
+   if( ( ! std::less<>()( p , bx ) ) && std::less<>()( p , bx + n ) )
+    ac.g[ p - bx ] = vc.second / std::abs( ca );
+   }
+  out.push_back( std::move( ac ) );
+  }
+ return( out );
+ }
+
+/*--------------------------------------------------------------------------*/
+// true if a and b are within 1e-9 relative to the larger
+
+static bool near9( double a , double b )
+{
+ return( std::abs( a - b ) <= 1e-9 * std::max( { 1.0 , std::abs( a ) ,
+                                                 std::abs( b ) } ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the tangents of the terms of a lifted row: n_t of them for each term at
+// a call, at the points of the step of the tolerance, or of a given one
+
+static void test_tangents( void )
+{
+ std::cout << "the tangents of the terms of a lifted row" << std::endl;
+ const int e0 = errors;
+ const Data D = cut_data();
+ const Vec xv( { 3 , 2 } );
+ auto stcc = Configuration::deserialize( "static-cuts.txt" );
+ auto stvv = Configuration::deserialize( "static-lift.txt" );
+
+ // at ( 3 , 2 ) the terms of the sum-exp row 0 are z = 1.1 and 3.5, and
+ // the term of the quadratic row 1 is x_2 = 2, all violated with their
+ // columns at 0; each gets its tangents at z + j h, j = 0 , - 1 , 1 , - 2
+ // (the negative ones towards the smaller values of the term), with h =
+ // ( 8 eps / phi'' )^( 1 / 2 ), eps = 1e-3 f, since f > 1, or h = 0.5:
+ // each tangent is c e^p ( 1 + z - p ) (q p x - q p^2 / 2), from which p
+ // is recovered and checked
+ const Vec z0( { 1.1 , 3.5 } );
+ for( int fixed = 0 ; fixed < 2 ; ++fixed ) {
+  auto dycc = Configuration::deserialize( fixed ? "dynamic-tangents-h.txt" :
+                                                  "dynamic-tangents.txt" );
+  const Index nt = fixed ? 4 : 3;
+  HQPBlock lb;
+  load( lb , D );
+  lb.generate_abstract_variables( stvv );
+  lb.generate_abstract_constraints( stcc );
+  lb.generate_objective();
+  set_point( lb , xv );
+  set_aux( lb , Vec( lb.get_lift_vars().size() , 0 ) );
+  lb.generate_dynamic_constraints( dycc );
+  const Index f = lb.get_lift_first( HQPBlock::kSumExpRow , 0 );
+  for( Index t = 0 ; t < 2 ; ++t ) {
+   const double c = D.hSEc[ 0 ][ t ] , b = D.hSEb[ 0 ][ t ];
+   const Vec a( { D.hSE[ 0 ]( t , 0 ) , D.hSE[ 0 ]( t , 1 ) } );
+   const double h = fixed ? 0.5 : std::sqrt( 8e-3 );
+   const auto cuts = aux_cuts( lb , f + t , true );
+   CHECK( cuts.size() == nt );
+   Vec got , want;
+   for( const auto & ac : cuts ) {
+    // alpha a' x - s <= alpha ( p - 1 - b ), alpha = c e^p
+    const Index j = ( a[ 0 ] != 0 ) ? 0 : 1;
+    const double alpha = ac.g[ j ] / a[ j ];
+    const double p = std::log( alpha / c );
+    CHECK( near9( ac.g[ 1 - j ] , alpha * a[ 1 - j ] ) );
+    CHECK( near9( ac.rhs , alpha * ( p - 1 - b ) ) );
+    got.push_back( p );
+    }
+   for( Index j = 0 ; j < nt ; ++j )
+    want.push_back( z0[ t ] + ( ( j % 2 ) ? -1.0 : 1.0 ) * ( ( j + 1 ) / 2 )
+                    * h );
+   std::sort( got.begin() , got.end() );
+   std::sort( want.begin() , want.end() );
+   for( Index j = 0 ; j < std::min( got.size() , want.size() ) ; ++j )
+    CHECK( std::abs( got[ j ] - want[ j ] ) <= 1e-9 );
+   }
+
+  // the quadratic row 1: q = 2, x_2 = 2, f = 4, h = ( 8e-3 * 4 / 2 )^( 1 /
+  // 2 ); the cut is q p x_2 - s <= q p^2 / 2
+  {
+   const Index fq = lb.get_lift_first( HQPBlock::kQuadRow , 1 );
+   const double h = fixed ? 0.5 : std::sqrt( 8e-3 * 4 / 2 );
+   const auto cuts = aux_cuts( lb , fq , true );
+   CHECK( cuts.size() == nt );
+   Vec got , want;
+   for( const auto & ac : cuts ) {
+    const double p = ac.g[ 1 ] / 2;
+    CHECK( near9( ac.g[ 0 ] , 0 ) );
+    CHECK( near9( ac.rhs , p * p ) );
+    got.push_back( p );
+    }
+   for( Index j = 0 ; j < nt ; ++j )
+    want.push_back( 2 + ( ( j % 2 ) ? -1.0 : 1.0 ) * ( ( j + 1 ) / 2 ) * h );
+   std::sort( got.begin() , got.end() );
+   std::sort( want.begin() , want.end() );
+   for( Index j = 0 ; j < std::min( got.size() , want.size() ) ; ++j )
+    CHECK( std::abs( got[ j ] - want[ j ] ) <= 1e-9 );
+   }
+  CHECK( lifted_cuts_valid( lb ) );
+  delete dycc;
+  }
+
+ delete stvv;
+ delete stcc;
+ std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
+// the aggregate of the terms not active of a lifted row
+
+static void test_aggregate( void )
+{
+ std::cout << "the aggregate of the terms of a lifted row" << std::endl;
+ const int e0 = errors;
+ const Data D = cut_data();
+ const Vec xv( { 3 , 2 } );
+ auto stcc = Configuration::deserialize( "static-cuts.txt" );
+ auto stvv = Configuration::deserialize( "static-lift.txt" );
+
+ // at ( 3 , 2 ) the terms of the sum-exp row 0 (u = 10, l' x = 2, mean
+ // share ( 10 - 2 ) / 2 = 4) are 1.502 and 66.23: the second is a
+ // candidate and gets its cut, the first is not, and stays in the
+ // aggregate, which, with the column of the second at s, is violated if
+ // s + 1.502 + 2 > 10; at s = 9 it is at the current point,
+ //
+ //   s_1 + alpha ( x_1 - x_2 ) + x_2 <= 10 - alpha ( 1 + 0.1 - 1.1 ) ,
+ //
+ // alpha = 0.5 e^1.1, and at s = 7 at the boundary point, B = 1, with
+ // alpha = B
+ const double f0 = 0.5 * std::exp( 1.1 );
+ for( int bd = 0 ; bd < 2 ; ++bd ) {
+  auto dycc = Configuration::deserialize( bd ? "dynamic-aggregate-bd.txt" :
+                                               "dynamic-aggregate.txt" );
+  HQPBlock lb;
+  load( lb , D );
+  lb.generate_abstract_variables( stvv );
+  lb.generate_abstract_constraints( stcc );
+  lb.generate_objective();
+  set_point( lb , xv );
+  const Index f = lb.get_lift_first( HQPBlock::kSumExpRow , 0 );
+  Vec a( lb.get_lift_vars().size() , 0 );
+  a[ f + 1 ] = bd ? 7 : 9;
+  set_aux( lb , a );
+  lb.generate_dynamic_constraints( dycc );
+  CHECK( lb.is_active_term( HQPBlock::kSumExpRow , 0 , 1 ) );
+  CHECK( ! lb.is_active_term( HQPBlock::kSumExpRow , 0 , 0 ) );
+  CHECK( aux_cuts( lb , f , true ).empty() );
+  CHECK( aux_cuts( lb , f + 1 , true ).size() == 1 );
+  const auto ag = aux_cuts( lb , f + 1 , false );
+  CHECK( ag.size() == 1 );
+  if( ag.size() == 1 ) {
+   const double alpha = bd ? 1 : f0;
+   const double dl = bd ? std::log( 1 / f0 ) : 0;
+   CHECK( near9( ag[ 0 ].g[ 0 ] , alpha ) );
+   CHECK( near9( ag[ 0 ].g[ 1 ] , 1 - alpha ) );
+   // 10 - alpha ( 1 + b - p ), p = z + dl
+   CHECK( near9( ag[ 0 ].rhs , 10 - alpha * ( 1 + 0.1 - 1.1 - dl ) ) );
+   }
+  // it separates the point, and holds where the row does
+  for( const auto & c : lb.get_cut_rows() ) {
+   bool aux;
+   const double s = lift_slack( lb , c , xv , a , & aux );
+   if( aux && ( ag.size() == 1 ) ) {
+    const auto lf = static_cast< const LinearFunction * >(
+                                                       c.get_function() );
+    bool pos = false;
+    for( const auto & vc : lf->get_v_var() )
+     if( ( vc.first == & lb.get_lift_vars()[ f + 1 ] ) && ( vc.second > 0 ) )
+      pos = true;
+    if( pos )
+     CHECK( s > 1e-6 );
+    }
+   }
+  bool valid = true;
+  for( int p = -30 ; p <= 30 ; p += 3 )
+   for( int q = -30 ; q <= 30 ; q += 3 ) {
+    const Vec x( { p / 10.0 , q / 10.0 } );
+    if( lb.hard_row_value( HQPBlock::kSumExpRow , 0 , x ) > 10 )
+     continue;
+    const Vec ax = exact_aux( lb , x );
+    for( const auto & c : lb.get_cut_rows() ) {
+     const auto lf = static_cast< const LinearFunction * >(
+                                                       c.get_function() );
+     bool pos = false;
+     for( const auto & vc : lf->get_v_var() )
+      if( ( vc.first == & lb.get_lift_vars()[ f + 1 ] ) &&
+          ( vc.second > 0 ) )
+       pos = true;
+     if( pos && ( lift_slack( lb , c , x , ax ) > 1e-9 * ( 1 +
+                  std::abs( c.get_rhs() ) ) ) )
+      valid = false;
+     }
+    }
+  CHECK( valid );
+
+  // u shifts its right-hand side, l takes it away
+  if( ag.size() == 1 ) {
+   auto s = new FakeSolver();
+   lb.register_Solver( s );
+   lb.set_hard_se( { 11 , 3 } );
+   const auto ag1 = aux_cuts( lb , f + 1 , false );
+   CHECK( ( ag1.size() == 1 ) && near9( ag1[ 0 ].rhs , ag[ 0 ].rhs + 1 ) );
+   HQPBlock::SparseMatrix L( 2 , 2 );
+   L.insert( 0 , 1 ) = 0.5;
+   lb.set_hard_SEl( L );
+   CHECK( aux_cuts( lb , f + 1 , false ).empty() );
+   CHECK( aux_cuts( lb , f + 1 , true ).size() == 1 );
+   lb.unregister_Solver( s );
+   delete s;
+   }
+  delete dycc;
+  }
+
+ delete stvv;
+ delete stcc;
+ std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
+// theta adaptive: it rises when a call does not halve the excess, and
+// halves when the cuts are too many
+
+static void test_adaptive_theta( void )
+{
+ std::cout << "theta adaptive" << std::endl;
+ const int e0 = errors;
+ const Data D = cut_data();
+ const Vec xv( { 3 , 2 } );
+ auto stcc = Configuration::deserialize( "static-cuts.txt" );
+ auto stvv = Configuration::deserialize( "static-lift.txt" );
+ auto up = Configuration::deserialize( "dynamic-adaptive.txt" );
+ auto down = Configuration::deserialize( "dynamic-adaptive-few.txt" );
+
+ HQPBlock lb;
+ load( lb , D );
+ lb.generate_abstract_variables( stvv );
+ lb.generate_abstract_constraints( stcc );
+ lb.generate_objective();
+ set_point( lb , xv );
+ set_aux( lb , Vec( lb.get_lift_vars().size() , 0 ) );
+ const auto th = [ & ]() {
+  return( lb.get_cover_fraction( HQPBlock::kSumExpRow , 0 ) );
+  };
+ CHECK( th() < 0 );
+ // the first call takes 0.5, the second at the same point finds the same
+ // excess, and raises it to 0.75; then the cuts are too many: 0.375
+ lb.generate_dynamic_constraints( up );
+ CHECK( th() == 0.5 );
+ lb.generate_dynamic_constraints( up );
+ CHECK( th() == 0.75 );
+ lb.generate_dynamic_constraints( down );
+ CHECK( th() == 0.375 );
+ // not adaptive for a p-norm row
+ CHECK( lb.get_cover_fraction( HQPBlock::kPNormRow , 0 ) < 0 );
+
+ delete down;
+ delete up;
+ delete stvv;
+ delete stcc;
+ std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+ }
+
+/*--------------------------------------------------------------------------*/
 // the inner Solver of cut-stop.txt: each level is solved at point
 
 class PointSolver : public Solver
@@ -6412,6 +6702,9 @@ int main( int argc , char ** argv )
  test_lazy_rows();
  test_implied_rows();
  test_cover();
+ test_tangents();
+ test_aggregate();
+ test_adaptive_theta();
  test_tol_forms();
  test_relative_violation();
  test_hard_setters();

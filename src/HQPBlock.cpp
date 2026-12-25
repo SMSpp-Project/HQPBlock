@@ -479,16 +479,30 @@ bool extract_pair( Configuration * c , double & tol , int & bits )
 // SimpleConfiguration< std::vector< double > >, which also gives the most
 // cuts q of a row at a call, the age a of removal, the tolerance ltol of
 // the lazy rows and the fraction theta of the excess of the terms covered
-// [see HQPBlock::generate_dynamic_constraints()]; false if c is none of
-// them, std::invalid_argument naming the method who if q and a are not
-// non-negative integers, ltol is negative or theta is not in [ 0 , 1 ];
-// ltol is tol and theta is 0 if c does not give them
+// [see HQPBlock::generate_dynamic_constraints()], and in m the entries
+// after theta; false if c is none of them, std::invalid_argument naming
+// the method who if q and a are not non-negative integers, ltol is
+// negative, theta is not in [ 0 , 1 ] or an entry of m is out of its
+// range; ltol is tol, theta is 0 and m is CutMore() if c does not give
+// them
+
+struct CutMore
+{
+ std::size_t ntan = 1;  ///< the tangents of a term at a call
+ double h = 0;          ///< their step, 0 if from the tolerance
+ double mu = 1;         ///< the share of a term to be out of the aggregate
+ double kappa = 0.5;    ///< the decrease of the excess not raising theta
+ double gamma = 4;      ///< the cuts for each term not lowering theta
+ };
 
 bool extract_cuts( Configuration * c , double & tol , int & bits ,
                    std::size_t & q , std::size_t & age , double & ltol ,
-                   double & theta , const char * who )
+                   double & theta , const char * who ,
+                   CutMore * m = nullptr )
 {
  theta = 0;
+ if( m )
+  *m = CutMore();
  if( extract_pair( c , tol , bits ) ) {
   ltol = tol;
   return( true );
@@ -524,6 +538,36 @@ bool extract_cuts( Configuration * c , double & tol , int & bits ,
   if( ! ( ( v[ 5 ] >= 0 ) && ( v[ 5 ] <= 1 ) ) )
    throw( bad( "the fraction of the excess is not in [ 0 , 1 ]" ) );
   theta = v[ 5 ];
+  }
+ if( v.size() > 6 ) {
+  if( ! ( ( v[ 6 ] >= 1 ) && ( v[ 6 ] == std::floor( v[ 6 ] ) ) ) )
+   throw( bad( "the number of tangents is no positive integer" ) );
+  if( m )
+   m->ntan = std::size_t( v[ 6 ] );
+  }
+ if( v.size() > 7 ) {
+  if( ! ( v[ 7 ] >= 0 ) )
+   throw( bad( "the step of the tangents is negative" ) );
+  if( m )
+   m->h = v[ 7 ];
+  }
+ if( v.size() > 8 ) {
+  if( ! ( v[ 8 ] >= 0 ) )
+   throw( bad( "the share of the active terms is negative" ) );
+  if( m )
+   m->mu = v[ 8 ];
+  }
+ if( v.size() > 9 ) {
+  if( ! ( ( v[ 9 ] >= 0 ) && ( v[ 9 ] <= 1 ) ) )
+   throw( bad( "the decrease of the excess is not in [ 0 , 1 ]" ) );
+  if( m )
+   m->kappa = v[ 9 ];
+  }
+ if( v.size() > 10 ) {
+  if( ! ( v[ 10 ] >= 0 ) )
+   throw( bad( "the cuts for each term are negative" ) );
+  if( m )
+   m->gamma = v[ 10 ];
   }
  return( true );
  }
@@ -1533,11 +1577,18 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
  double tol = 1e-9 , ltol = 1e-9 , theta = 0;
  int bits = 0;
  std::size_t maxc = 1 , age = 0;
+ CutMore more;
  if( ( ! extract_cuts( dycc , tol , bits , maxc , age , ltol , theta ,
-                       "generate_dynamic_constraints" ) ) && f_BlockConfig )
+                       "generate_dynamic_constraints" , & more ) ) &&
+     f_BlockConfig )
   extract_cuts( f_BlockConfig->f_dynamic_constraints_Configuration , tol ,
                 bits , maxc , age , ltol , theta ,
-                "generate_dynamic_constraints" );
+                "generate_dynamic_constraints" , & more );
+ if( v_active.size() != v_lift_first.size() ) {
+  v_active.assign( v_lift_first.size() , {} );
+  v_theta.assign( v_lift_first.size() , -1 );
+  v_excess.assign( v_lift_first.size() , 0 );
+  }
 
  sync_cuts();
  if( f_impl )
@@ -1629,27 +1680,71 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
     // a lifted row: the most violated terms, each in its own space
     const Index first = v_lift_first[ r ];
     const Index nt = get_lift_terms( k , i );
+    const auto & L = ( k == kQuadRow ) ? f_hard.Cq : f_hard.SEl;
+    // the tangents, the aggregate and theta adaptive are not for the
+    // p-norm rows, whose terms have two columns
+    const bool one = ( k != kPNormRow );
+    const bool agg = one && ( bits & 4 ) && ( nt > 0 );
     double sum = 0;  // the columns of the terms
     for( Index t = 0 ; t < nt ; ++t )
      sum += av[ first + t ];
+    // with the aggregate, a term not active yet is a candidate only if it
+    // is worth at least mu times the mean share of the room of the terms
+    auto & act = v_active[ r ];
+    Vec_double fv;
+    double lx = 0 , thr = 0;
+    if( agg ) {
+     if( act.size() != nt )
+      act.assign( nt , 0 );
+     fv.resize( nt );
+     lx = row_dot( L , i , x );
+     thr = more.mu * ( u - lx ) / nt;
+     }
     viol.clear();
     for( Index t = 0 ; t < nt ; ++t ) {
      double z;
-     const double vt = term_value( k , i , t , x , av , z ) -
-                       av[ first + t ];
+     const double f = term_value( k , i , t , x , av , z );
+     if( agg ) {
+      fv[ t ] = f;
+      if( ( ! act[ t ] ) && ( ! ( f >= thr ) ) )
+       continue;
+      }
+     const double vt = f - av[ first + t ];
      if( vt > 0 )
       viol.emplace_back( vt , t );
      }
     std::sort( viol.begin() , viol.end() , std::greater<>() );
     // with theta, the first ncov, whose violations cover theta of the
-    // excess of the terms
+    // excess of the terms; adaptive, theta of the row rises if the excess
+    // has not decreased by kappa since the last call, and halves if the
+    // row has more than gamma cuts for each term
+    double th = theta;
+    if( one && ( bits & 8 ) ) {
+     double E = 0;
+     for( const auto & vt : viol )
+      E += vt.first;
+     if( v_theta[ r ] < 0 )
+      v_theta[ r ] = theta;
+     if( v_excess[ r ] > 0 ) {
+      Index nc = 0;
+      for( const auto & c : v_row_cuts[ r ] )
+       nc += ! c.init;
+      if( nc > more.gamma * nt )
+       v_theta[ r ] /= 2;
+      else
+       if( E > ( 1 - more.kappa ) * v_excess[ r ] )
+        v_theta[ r ] += ( 1 - v_theta[ r ] ) / 2;
+      }
+     v_excess[ r ] = E;
+     th = v_theta[ r ];
+     }
     Index ncov = 1;
-    if( theta > 0 ) {
+    if( th > 0 ) {
      double E = 0 , cov = 0;
      for( const auto & vt : viol )
       E += vt.first;
      ncov = 0;
-     while( ( ncov < viol.size() ) && ( cov < theta * E ) )
+     while( ( ncov < viol.size() ) && ( cov < th * E ) )
       cov += viol[ ncov++ ].first;
      }
     // the first always, the others if violated beyond the tolerance
@@ -1669,9 +1764,10 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
     if( maxc && ( ns > maxc ) )
      ns = maxc;
 
-    const auto & L = ( k == kQuadRow ) ? f_hard.Cq : f_hard.SEl;
     for( Index s = 0 ; s < ns ; ++s ) {
      const Index t = viol[ s ].second;
+     if( agg )
+      act[ t ] = 1;
      double z;
      const double f = term_value( k , i , t , x , av , z );
      double pt = z;
@@ -1707,11 +1803,11 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
      // beyond the tolerance, as the term does (a room B far below the value
      // f of the term puts it where the term is flat), gives way to that at
      // z, which cuts it off by the violation of the term
-     if( ok && ( pt != z ) && ( k != kPNormRow ) ) {
-      double act = - rhs;
+     if( ok && ( pt != z ) && one ) {
+      double act0 = - rhs;
       for( const auto & c : cf )
-       act += c.second * c.first->get_value();
-      if( ! ( relative_violation( act * scale ,
+       act0 += c.second * c.first->get_value();
+      if( ! ( relative_violation( act0 * scale ,
                                   viol_scale( { f , av[ first + t ] } ) ) >
               tol ) ) {
        pt = z;
@@ -1722,12 +1818,80 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
       lost = true;
       continue;
       }
-     if( known_cut( r , cf , rhs , t ) )
+     if( ! known_cut( r , cf , rhs , t ) ) {
+      Vec_double mb;
+      if( k != kQuadRow )
+       mb.assign( 1 , alpha );
+      push( r , std::move( cf ) , rhs , scale , false , std::move( mb ) ,
+            t );
+      }
+     if( ( ! one ) || ( more.ntan < 2 ) )
       continue;
-     Vec_double mb;
-     if( k != kQuadRow )
-      mb.assign( 1 , alpha );
-     push( r , std::move( cf ) , rhs , scale , false , std::move( mb ) , t );
+
+     // the other tangents, at pt + j h, j = - 1 , + 1 , - 2 , ..., the
+     // negative j towards the smaller values of the term
+     const double h = tangent_step( k , i , t , pt ,
+                                    tol * viol_scale( { f ,
+                                                      av[ first + t ] } ) ,
+                                    more.h );
+     if( ! ( h > 0 ) )
+      continue;
+     const double dn = ( ( k == kQuadRow ) && ( pt < 0 ) ) ? 1 : -1;
+     for( Index j = 1 ; j < more.ntan ; ++j ) {
+      const double pj = pt + ( ( j % 2 ) ? dn : - dn ) * ( ( j + 1 ) / 2 ) *
+                        h;
+      if( ! term_cut( k , i , t , pj , cf , rhs , scale , alpha ) )
+       continue;
+      if( known_cut( r , cf , rhs , t ) )
+       continue;
+      Vec_double mb;
+      if( k != kQuadRow )
+       mb.assign( 1 , alpha );
+      push( r , std::move( cf ) , rhs , scale , false , std::move( mb ) ,
+            t );
+      }
+     }
+
+    // the aggregate of the terms not active, if the row with them in x
+    // and the others in their columns is violated
+    if( agg ) {
+     double sa = 0 , gn = 0;
+     bool any = false;
+     for( Index t = 0 ; t < nt ; ++t )
+      if( act[ t ] )
+       sa += av[ first + t ];
+      else {
+       gn += fv[ t ];
+       any = true;
+       }
+     const double sc2 = viol_scale( { u , sa + gn ,
+                                      abs_row_dot( L , i , x ) } );
+     if( any && std::isfinite( gn ) &&
+         ( relative_violation( sa + gn + lx - u , sc2 ) > tol ) ) {
+      // at the boundary point, the terms out scaled to the room B they
+      // have, if it does not cut the point off beyond the tolerance
+      const double B = u - lx - sa;
+      double sh = ( k == kSumExpRow ) ? 0 : 1;
+      if( ( bits & 1 ) && ( B > 0 ) && ( gn > B ) )
+       sh = ( k == kSumExpRow ) ? std::log( B / gn ) : std::sqrt( B / gn );
+      LinearFunction::v_coeff_pair cf;
+      double rhs = 0 , scale = 1;
+      bool ok = aggregate_cut( k , i , x , sh , cf , rhs , scale );
+      if( ok && ( sh != ( ( k == kSumExpRow ) ? 0 : 1 ) ) ) {
+       double act0 = - rhs;
+       for( const auto & c : cf )
+        act0 += c.second * c.first->get_value();
+       if( ! ( relative_violation( act0 * scale , sc2 ) > tol ) )
+        ok = aggregate_cut( k , i , x , ( k == kSumExpRow ) ? 0 : 1 , cf ,
+                            rhs , scale );
+       }
+      if( ! ok )
+       lost = true;
+      else
+       if( ! known_cut( r , cf , rhs ) )
+        push( r , std::move( cf ) , rhs , scale , false , {} ,
+              Inf< Index >() );
+      }
      }
     mark();
     continue;
@@ -2827,6 +2991,9 @@ void HQPBlock::guts_of_destructor( void )
  v_lift_first.clear();
  v_lift_row.clear();
  v_lift_x.clear();
+ v_active.clear();
+ v_theta.clear();
+ v_excess.clear();
  v_rsoc.clear();
  v_exp.clear();
  v_pow.clear();
@@ -3305,6 +3472,70 @@ bool HQPBlock::term_cut( hard_row_kind k , Index i , Index h , double pt ,
  return( true );
 
  }  // end( HQPBlock::term_cut )
+
+/*--------------------------------------------------------------------------*/
+
+double HQPBlock::tangent_step( hard_row_kind k , Index i , Index h ,
+                               double pt , double eps , double h0 ) const
+{
+ if( h0 > 0 )
+  return( h0 );
+ // the second derivative of the term at pt
+ const double d2 = ( k == kSumExpRow ) ?
+  f_hard.SEc[ i ][ h ] * std::exp( pt ) :
+  f_hard.Q[ i ].coeff( v_lift_x[ nl_row( k , i ) ][ h ] ,
+                       v_lift_x[ nl_row( k , i ) ][ h ] );
+ double st = std::sqrt( 8 * eps / d2 );
+ if( k == kSumExpRow )
+  st = std::min( st , 1.0 );
+ return( std::isfinite( st ) ? st : 0 );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool HQPBlock::aggregate_cut( hard_row_kind k , Index i ,
+                              const Vec_double & x , double sh ,
+                              LinearFunction::v_coeff_pair & cf ,
+                              double & rhs , double & scale )
+{
+ const Index r = nl_row( k , i );
+ const Index first = v_lift_first[ r ];
+ const Index nt = get_lift_terms( k , i );
+ const auto & act = v_active[ r ];
+ Vec_double g( f_n , 0 );
+ add_row( ( k == kQuadRow ) ? f_hard.Cq : f_hard.SEl , i , 1 , g );
+ rhs = nl_rhs( k , i );
+ for( Index t = 0 ; t < nt ; ++t ) {
+  if( act[ t ] )
+   continue;
+  if( k == kSumExpRow ) {
+   // c e^pt ( 1 + z - pt ), pt = zb + sh
+   const double pt = row_dot( f_hard.SE[ i ] , t , x ) +
+                     f_hard.SEb[ i ][ t ] + sh;
+   const double alpha = f_hard.SEc[ i ][ t ] * std::exp( pt );
+   add_row( f_hard.SE[ i ] , t , alpha , g );
+   rhs -= alpha * ( 1 + f_hard.SEb[ i ][ t ] - pt );
+   }
+  else {
+   // q pt x_j - q pt^2 / 2, pt = sh xb_j
+   const Index j = v_lift_x[ r ][ t ];
+   const double pt = sh * x[ j ];
+   const double q = f_hard.Q[ i ].coeff( j , j );
+   g[ j ] += q * pt;
+   rhs += q * pt * pt / 2;
+   }
+  }
+ if( ! scale_cut( g , rhs , v_x , cf , scale ) )
+  return( false );
+ for( Index t = 0 ; t < nt ; ++t )
+  if( act[ t ] )
+   cf.emplace_back( & v_aux[ first + t ] , 1 / scale );
+ std::sort( cf.begin() , cf.end() , []( const auto & a , const auto & b ) {
+  return( std::less<>()( a.first , b.first ) );
+  } );
+ return( true );
+
+ }  // end( HQPBlock::aggregate_cut )
 
 /*--------------------------------------------------------------------------*/
 
@@ -3859,9 +4090,17 @@ void HQPBlock::shift_cuts( hard_row_kind k , Index i , double u0 , double u1 ,
  if( ! cone )
   v_sep_x.clear();
 
- // a lifted row: its linear row, the cuts of the terms do not depend on u
+ // a lifted row: its linear row, the cuts of the terms do not depend on
+ // u, the aggregates shift by u1 - u0
  if( v_lift_first[ r ] < Inf< Index >() ) {
   v_lrow[ v_lift_row[ r ] ].set_rhs( u1 , issueMod );
+  if( has_aggregate( r ) )
+   edit_cuts( k , i , [ & ]( CutRef & c ) {
+               if( c.term == Inf< Index >() )
+                c.cut->set_rhs( c.cut->get_rhs() + ( u1 - u0 ) / c.scale ,
+                                issueMod );
+               return( true );
+               } , issueMod );
   return;
   }
 
@@ -3884,6 +4123,16 @@ void HQPBlock::shift_cuts( hard_row_kind k , Index i , double u0 , double u1 ,
              } , issueMod );
 
  }  // end( HQPBlock::shift_cuts )
+
+/*--------------------------------------------------------------------------*/
+
+bool HQPBlock::has_aggregate( Index r ) const
+{
+ for( const auto & c : v_row_cuts[ r ] )
+  if( c.term == Inf< Index >() )
+   return( true );
+ return( false );
+ }
 
 /*--------------------------------------------------------------------------*/
 
@@ -3984,6 +4233,11 @@ void HQPBlock::set_linear_terms( hard_row_kind k , const SparseMatrix & L ,
                              issueMod );
    if( ! added.empty() )
     lf->add_variables( std::move( added ) , issueMod );
+   // the aggregates go
+   if( has_aggregate( r ) )
+    edit_cuts( k , i , []( CutRef & c ) {
+                return( c.term != Inf< Index >() );
+                } , issueMod );
    continue;
    }
 

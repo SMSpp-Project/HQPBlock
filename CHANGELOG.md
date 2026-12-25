@@ -75,6 +75,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   violated row are taken, the most violated first, until they cover the
   fraction `theta` of the excess of its terms, besides those violated
   beyond the tolerance (`0`, the default, as before)
+- the entries 7 to 11 of the `dynamic_constraints` vector of an
+  `HQPBlock` and its bits 4 and 8, for the lifted sum-exp and quadratic
+  rows (the p-norm ones as before): `n_t` tangents of each term chosen
+  at a call, at `z + j h` for `j = 0, -1, 1, -2, ...`, `h` given or, if
+  `0`, `( 8 eps / phi'' )^( 1 / 2 )` with `eps` the tolerance of the term
+  and `phi''` its second derivative (at most `1` for a sum-exp row); with
+  bit 4, the terms become active once cut, a term not active is a
+  candidate only if worth at least `mu` times the mean share of the room
+  of the terms, and the others stay in one aggregate cut of the row, with
+  the active terms in their columns and the tangents of the others in `x`
+  (`is_active_term()`); with bit 8, `theta` is adaptive for each row,
+  rising to `( 1 + theta ) / 2` when a call removes less than `kappa` of
+  the excess of the terms and halving when the row has more than `gamma`
+  cuts for each term (`get_cover_fraction()`); the defaults `n_t = 1`,
+  `h = 0`, `mu = 1`, `kappa = 0.5`, `gamma = 4` and the two bits off give
+  the separation as before
 - `IneqTolForm`, the form of the margin of each inequality row of the
   levels of an `HQPBlock` when its slack is fixed (netCDF variable,
   `get_ineq_tol_form()`, `set_ineq_tol_form()`): `0` the margin `delta`

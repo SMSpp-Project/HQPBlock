@@ -1,0 +1,29 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - dynamic-adaptive-few.txt  - - - - - - - - - - - - -
+#
+# The parameters of the separation of the cuts of the nonlinear hard rows
+# of an HQPBlock [see HQPBlock::generate_dynamic_constraints()], which the
+# unit test passes to it: those of dynamic-adaptive.txt with no cut
+# allowed for each term, so that theta halves at each call.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<std::vector<double>>  # exact type
+
+11     # the number of elements in the vector
+1e-3   # the relative tolerance of a violation of a nonlinear row
+8      # the cuts at the current point, theta adaptive
+0      # all the cuts of a row at each call
+0      # the cuts never removed
+1e-3   # the relative tolerance of a violation of a lazy row
+0.5    # theta starts at 0.5
+1      # one tangent for each term
+0      # the step of the tolerance, not used
+1      # the share of the aggregate, not used
+0.5    # theta rises if the excess is not halved
+0      # theta halves beyond 0 cuts for each term
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - END dynamic-adaptive-few.txt  - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
