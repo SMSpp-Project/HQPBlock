@@ -17,6 +17,8 @@ get_filename_component(@modName@_CMAKE_DIR "${CMAKE_CURRENT_LIST_FILE}" PATH)
 include(CMakeFindDependencyMacro)
 
 # ----- Settings ------------------------------------------------------------ #
+# The option as it was in the build, ON only if HQPDAQPSolver is built, as
+# the property HQPBlock_BACKENDS of the target also says
 set(HQPBlock_USE_DAQP @HQPBlock_USE_DAQP@)
 set(DAQP_ROOT @DAQP_ROOT@)
 

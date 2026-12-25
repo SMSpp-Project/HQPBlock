@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the property `HQPBlock_BACKENDS` of the target, exported with the
+  package, lists the backends built (`DAQP` if `HQPDAQPSolver` is), for a
+  generator expression that holds also in a module configured before
+  `HQPBlock`; the option `HQPBlock_USE_DAQP` stays ON in the cache when
+  DAQP is not found (so that a later run finds it once installed), the
+  directories that the umbrella adds after `HQPBlock` see it OFF, and the
+  configuration prints the backends built
+
 - the Riccati recursion of `HQPStageSolver` can be split by the subsystems
   of the dynamics (`intSplit` 1, 0 by default): `HQPBlock::get_subsystems()`
   gives the connected components of the columns that the rows of the level

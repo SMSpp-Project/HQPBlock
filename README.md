@@ -266,6 +266,13 @@ cmake --build .
 The library has the same configuration options of
 [SMS++](https://gitlab.com/smspp/smspp-project/-/wikis/Customize-the-configuration).
 
+The option `HQPBlock_USE_DAQP` stays ON in the cache when DAQP is not
+found, so that a later run builds `HQPDAQPSolver` once DAQP is installed;
+what is built is listed by the property `HQPBlock_BACKENDS` of the target
+`SMS++::HQPBlock` (`DAQP` or nothing), which a module reads with the
+generator expression
+`$<IN_LIST:DAQP,$<TARGET_PROPERTY:SMS++::HQPBlock,HQPBlock_BACKENDS>>`.
+
 Optionally, install the library in the system with:
 
 ```sh

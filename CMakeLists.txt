@@ -161,6 +161,31 @@ if (HQPBlock_USE_DAQP)
     target_link_libraries(${_bk} PRIVATE DAQP::DAQP)
 endif ()
 
+# ----- Backends built ------------------------------------------------------ #
+# The option HQPBlock_USE_DAQP stays ON in the cache when DAQP is not found,
+# so that a later run finds it once it is installed, and only here it is
+# turned OFF. What is built is in the property HQPBlock_BACKENDS of the
+# library, which the package exports: a module or a test reads it with
+#   $<IN_LIST:DAQP,$<TARGET_PROPERTY:SMS++::HQPBlock,HQPBlock_BACKENDS>>
+# which is evaluated at generation, hence also from a module that the
+# umbrella configures before this one; the directories that the umbrella
+# adds after this one also see the option as it is here.
+set(_built "")
+if (HQPBlock_USE_DAQP)
+    list(APPEND _built DAQP)
+elseif ($CACHE{HQPBlock_USE_DAQP})
+    message(STATUS "HQPBlock: DAQP not found, "
+            "HQPBlock_USE_DAQP is OFF in this build")
+endif ()
+if (hasParent)
+    set(HQPBlock_USE_DAQP ${HQPBlock_USE_DAQP} PARENT_SCOPE)
+endif ()
+set_target_properties(${modName} PROPERTIES
+        HQPBlock_BACKENDS "${_built}"
+        EXPORT_PROPERTIES HQPBlock_BACKENDS)
+message(STATUS "HQPBlock: backends built: ${_built}")
+unset(_built)
+
 # ----- C++20 module -------------------------------------------------------- #
 # The module smspp.hqpblock (src/HQPBlock.cppm) exports the names of
 # the headers and re-exports those of the modules it depends on; like the
