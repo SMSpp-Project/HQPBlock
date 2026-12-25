@@ -62,6 +62,10 @@ export namespace SMSpp_di_unipi_it {
 
  // HQPStageSolver.h
  using SMSpp_di_unipi_it::HQPStageSolver;
+
+ // StageEQP.h
+ using SMSpp_di_unipi_it::StageEQP;
+ using SMSpp_di_unipi_it::piecewise_min;
 }
 
 /*--------------------------------------------------------------------------*/

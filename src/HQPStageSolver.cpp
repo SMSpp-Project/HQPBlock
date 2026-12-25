@@ -33,6 +33,8 @@
 
 #include <limits>
 
+#include <map>
+
 #include "HQPStageSolver.h"
 
 #include "LinearFunction.h"
@@ -63,146 +65,6 @@ namespace
 
 using Index = Block::Index;
 
-// the rank-revealing decomposition M = U_1 L V_1^T of an m x n matrix, U
-// and V orthogonal, the rank being the number of singular values above
-// tol times the largest of the largest one and scale (the size of the
-// matrices M comes from); L = diag( s ) (kind 0) from the singular value
-// decomposition, or triangular (kind 1 upper, 2 lower) from the QR
-// factorization with column pivoting when it proves the same rank
-
-struct RankRevealed
-{
- Mat U , V;
- Vec s;
- Mat L;
- Index rank = 0;
- char kind = 0;
- };
-
-// the tolerance of the rank decisions of an m x n matrix
-
-double rank_tol( double tol , Index m , Index n )
-{
- return( std::max( tol , std::numeric_limits< double >::epsilon() *
-			 double( std::max( m , n ) ) ) );
- }
-
-RankRevealed rank_svd( const Mat & M , double tol , double scale )
-{
- RankRevealed d;
- const Index m = M.rows() , n = M.cols();
- Eigen::JacobiSVD< Mat > svd( M , Eigen::ComputeFullU | Eigen::ComputeFullV );
- d.U = svd.matrixU();
- d.V = svd.matrixV();
- const Vec & s = svd.singularValues();
- const double ref = rank_tol( tol , m , n ) * std::max( s( 0 ) , scale );
- if( s( 0 ) > 0 )
-  while( ( d.rank < s.size() ) && ( s( d.rank ) > ref ) )
-   ++d.rank;
- d.s = s.head( d.rank );
- return( d );
- }
-
-// M Pi = Q R: the rank r is that of the diagonal of R above t max( |R_11| ,
-// scale ), which is the rank of the singular values if sigma_{r+1} <=
-// || R_22 ||_F is below it and sigma_r >= 1 / || R_11^{-1} ||_F above t
-// max( || M ||_F , scale ), since |R_11| <= sigma_1 <= || M ||_F; false if
-// it is not proven; V and L only if want_v
-
-bool rank_qr( const Mat & M , double tol , double scale , bool want_v ,
-	      RankRevealed & d )
-{
- const Index m = M.rows() , n = M.cols() , mn = std::min( m , n );
- Eigen::ColPivHouseholderQR< Mat > qr( M );
- const Mat & F = qr.matrixQR();
- const double t = rank_tol( tol , m , n );
- const double lo = t * std::max( std::abs( F( 0 , 0 ) ) , scale );
- const double hi = t * std::max( M.norm() , scale );
- Index r = 0;
- while( ( r < mn ) && ( std::abs( F( r , r ) ) > lo ) )
-  ++r;
-
- double tail = 0;
- for( Index i = r ; i < mn ; ++i )
-  for( Index j = i ; j < n ; ++j )
-   tail += F( i , j ) * F( i , j );
- if( std::sqrt( tail ) > lo )
-  return( false );
- if( r ) {
-  const Mat Ri = F.topLeftCorner( r , r ).triangularView< Eigen::Upper >()
-		  .solve( Mat::Identity( r , r ) );
-  if( ! ( 1 / Ri.norm() > hi ) )
-   return( false );
-  }
-
- d.rank = r;
- d.U = qr.householderQ();
- if( ! want_v )
-  return( true );
- const Mat Pi = qr.colsPermutation().toDenseMatrix().cast< double >();
- if( r == n ) {
-  d.V = Pi;
-  d.L = F.topLeftCorner( r , r ).triangularView< Eigen::Upper >();
-  d.kind = 1;
-  return( true );
-  }
- if( ! r ) {
-  d.V = Pi;
-  d.kind = 1;
-  return( true );
-  }
- // ( R_11 , R_12 )^T = Z ( S ; 0 ), so that M = U_1 S^T ( Pi Z_1 )^T
- Mat Xt = Mat::Zero( n , r );
- for( Index i = 0 ; i < r ; ++i )
-  for( Index j = i ; j < n ; ++j )
-   Xt( j , i ) = F( i , j );
- Eigen::HouseholderQR< Mat > hz( Xt );
- const Mat Z = hz.householderQ();
- d.V = Pi * Z;
- d.L = hz.matrixQR().topRows( r ).triangularView< Eigen::Upper >()
-	 .transpose();
- d.kind = 2;
- return( true );
- }
-
-// the decomposition of M, by QR if use_qr and it proves the rank, by the
-// singular value decomposition otherwise; counts them
-
-RankRevealed rank_reveal( const Mat & M , double tol , double scale ,
-			  bool use_qr , bool want_v , Index & n_qr ,
-			  Index & n_svd )
-{
- const Index m = M.rows() , n = M.cols();
- if( ( ! m ) || ( ! n ) ) {
-  RankRevealed d;
-  d.U = Mat::Identity( m , m );
-  d.V = Mat::Identity( n , n );
-  return( d );
-  }
- if( use_qr ) {
-  RankRevealed d;
-  ++n_qr;
-  if( rank_qr( M , tol , scale , want_v , d ) )
-   return( d );
-  }
- ++n_svd;
- return( rank_svd( M , tol , scale ) );
- }
-
-/*--------------------------------------------------------------------------*/
-// the solution X of Z X = Y, Z symmetric positive semidefinite: by Cholesky
-// if positive definite, the one of minimum norm otherwise
-
-Mat psd_solve( const Mat & Z , const Mat & Y )
-{
- Eigen::LLT< Mat > llt( Z );
- if( llt.info() == Eigen::Success )
-  return( llt.solve( Y ) );
- Eigen::CompleteOrthogonalDecomposition< Mat > cod( Z );
- return( cod.solve( Y ) );
- }
-
-/*--------------------------------------------------------------------------*/
 // a and b are the same, bit by bit
 
 template< class T >
@@ -226,351 +88,6 @@ double row_dot( const HQPBlock::SparseMatrix & M , Index h , const Vec & z )
  }
 
 }  // end( unnamed namespace )
-
-/*--------------------------------------------------------------------------*/
-/*--------------------------- STATIC METHODS -------------------------------*/
-/*--------------------------------------------------------------------------*/
-
-double HQPStageSolver::piecewise_min( double a , double b ,
-				      const Vec_double & w ,
-				      const Vec_double & rho ,
-				      const Vec_double & sigma , double T )
-{
- if( ! ( T > 0 ) )
-  return( T );
- const Index l = rho.size();
-
- // the derivative alpha + beta t on ( ta , tb ) from all the terms positive
- // at the midpoint, and whether it is nonnegative at tb
- auto exact = [ & ]( double ta , double tb , double & alpha ,
-		     double & beta ) {
-  const double tm = ( ta + tb ) / 2;
-  alpha = b;
-  beta = a;
-  for( Index i = 0 ; i < l ; ++i )
-   if( rho[ i ] + sigma[ i ] * tm > 0 ) {
-    alpha += w[ i ] * rho[ i ] * sigma[ i ];
-    beta += w[ i ] * sigma[ i ] * sigma[ i ];
-    }
-  return( alpha + beta * tb >= 0 );
-  };
- auto argmin = []( double ta , double tb , double alpha , double beta ) {
-  if( alpha + beta * ta >= 0 )
-   return( ta );
-  return( std::clamp( -alpha / beta , ta , tb ) );
-  };
-
- // the terms positive right after 0, and the heap of the breakpoints
- using Bp = std::pair< double , Index >;
- std::vector< Bp > bp;
- double alpha = b , beta = a;
- for( Index i = 0 ; i < l ; ++i ) {
-  if( ( rho[ i ] > 0 ) || ( ( rho[ i ] == 0 ) && ( sigma[ i ] > 0 ) ) ) {
-   alpha += w[ i ] * rho[ i ] * sigma[ i ];
-   beta += w[ i ] * sigma[ i ] * sigma[ i ];
-   }
-  if( sigma[ i ] != 0 ) {
-   const double t = -rho[ i ] / sigma[ i ];
-   if( ( t > 0 ) && ( t < T ) )
-    bp.emplace_back( t , i );
-   }
-  }
- std::make_heap( bp.begin() , bp.end() , std::greater< Bp >() );
-
- // the end of the segment starting at ta, after the terms that change sign
- // at ta have entered or left the sums
- auto next_end = [ & ]( double ta ) {
-  while( ( ! bp.empty() ) && ( bp.front().first <= ta ) ) {
-   const Index i = bp.front().second;
-   std::pop_heap( bp.begin() , bp.end() , std::greater< Bp >() );
-   bp.pop_back();
-   const double da = w[ i ] * rho[ i ] * sigma[ i ];
-   const double db = w[ i ] * sigma[ i ] * sigma[ i ];
-   if( sigma[ i ] > 0 ) {
-    alpha += da;
-    beta += db;
-    }
-   else {
-    alpha -= da;
-    beta -= db;
-    }
-   }
-  return( bp.empty() ? T : bp.front().first );
-  };
-
- // the first segment where the running sums say that the derivative
- // becomes nonnegative, or the last one
- std::vector< double > ends{ 0 };
- for( ; ; ) {
-  const double tb = next_end( ends.back() );
-  ends.push_back( tb );
-  if( ( alpha + beta * tb >= 0 ) || ( tb >= T ) )
-   break;
-  }
-
- // confirmed by the sums computed anew, going back while the previous
- // segment has the derivative nonnegative as well
- Index j = ends.size() - 2;
- double al , be;
- if( exact( ends[ j ] , ends[ j + 1 ] , al , be ) ) {
-  while( j > 0 ) {
-   double al2 , be2;
-   if( ! exact( ends[ j - 1 ] , ends[ j ] , al2 , be2 ) )
-    break;
-   --j;
-   al = al2;
-   be = be2;
-   }
-  return( argmin( ends[ j ] , ends[ j + 1 ] , al , be ) );
-  }
-
- // not confirmed: forward, with the sums computed anew on each segment
- for( double ta = ends.back() ; ta < T ; ) {
-  const double tb = next_end( ta );
-  if( exact( ta , tb , al , be ) )
-   return( argmin( ta , tb , al , be ) );
-  ta = tb;
-  }
- return( T );
- }
-
-/*--------------------------------------------------------------------------*/
-/*---------------------------- StageEQP ------------------------------------*/
-/*--------------------------------------------------------------------------*/
-
-void HQPStageSolver::StageEQP::resize( Index N )
-{
- A.assign( N , Mat() );
- B.assign( N , Mat() );
- c.assign( N , Vec() );
- S.assign( N , Mat() );
- R.assign( N , Mat() );
- r.assign( N , Vec() );
- Q.assign( N + 1 , Mat() );
- q.assign( N + 1 , Vec() );
- G.assign( N + 1 , Mat() );
- H.assign( N + 1 , Mat() );
- g.assign( N + 1 , Vec() );
- v_dirty.assign( N + 1 , 1 );
- v_st.clear();
- }
-
-/*--------------------------------------------------------------------------*/
-
-double HQPStageSolver::StageEQP::solve( double tol )
-{
- const Index N = num_stages();
- steps = n_qr = n_svd = 0;
-
- // the stages from top down to 0 are computed anew, all if not
- // incremental or if the tolerance or the decomposition has changed
- Index top = Inf< Index >();
- if( ( ! incremental ) || ( v_st.size() != N + 2 ) ||
-     ( v_dirty.size() != N + 1 ) || ( tol != f_tol ) || ( use_qr != f_qr ) ) {
-  v_st.assign( N + 2 , Stage() );
-  top = N;
-  }
- else
-  for( Index k = N + 1 ; k-- > 0 ; )
-   if( v_dirty[ k ] ) {
-    top = k;
-    break;
-    }
- v_dirty.assign( N + 1 , 0 );
- f_tol = tol;
- f_qr = use_qr;
-
- auto totals = [ & ]() {
-  double incons = 0;
-  dropped = to_go = 0;
-  for( const auto & st : v_st ) {
-   incons = std::max( incons , st.incons );
-   dropped += st.dropped;
-   to_go += st.to_go;
-   }
-  return( incons );
-  };
- if( top == Inf< Index >() )  // nothing has changed
-  return( totals() );
-
- // one step of the recursion: the stage with the given blocks, the rows
- // C_x x + C_u u = e, and the cost-to-go and the constraint-to-go of the
- // next stage; P, p, Gam and gam of st become those of the stage
- auto step = [ & ]( Stage & st , const Mat & Qxx , const Mat & Quu ,
-		    const Mat & Qux , const Vec & qx , const Vec & qu ,
-		    const Mat & Cx , const Mat & Cu , const Vec & e ) {
-  ++steps;
-  st.incons = 0;
-  const Index m = Cu.rows() , nu = Cu.cols();
-  // the rows that are 0 on u, or 0 altogether, are so relative to the
-  // whole of them
-  double scale = 0;
-  if( Cx.size() )
-   scale = Cx.lpNorm< Eigen::Infinity >();
-  if( Cu.size() )
-   scale = std::max( scale , Cu.lpNorm< Eigen::Infinity >() );
-  auto d = rank_reveal( Cu , tol , scale , use_qr , true , n_qr , n_svd );
-  const Index rk = d.rank;
-  const auto U1 = d.U.leftCols( rk );
-  const auto U2 = d.U.rightCols( m - rk );
-  const auto V1 = d.V.leftCols( rk );
-  const auto V2 = d.V.rightCols( nu - rk );
-
-  // u = Kc x + kc + V2 zeta, with L^{-1} = Sigma_1^{-1} or triangular
-  Mat Kc;
-  Vec kc;
-  if( ! d.kind ) {
-   const Vec sinv = d.s.cwiseInverse();
-   Kc = -V1 * ( sinv.asDiagonal() * ( U1.transpose() * Cx ) );
-   kc = V1 * ( sinv.asDiagonal() * ( U1.transpose() * e ) );
-   }
-  else {
-   Mat W( rk , Cx.cols() + 1 );
-   W.leftCols( Cx.cols() ) = U1.transpose() * Cx;
-   W.col( Cx.cols() ) = U1.transpose() * e;
-   if( rk && ( d.kind == 1 ) )
-    d.L.triangularView< Eigen::Upper >().solveInPlace( W );
-   else if( rk )
-    d.L.triangularView< Eigen::Lower >().solveInPlace( W );
-   Kc = -V1 * W.leftCols( Cx.cols() );
-   kc = V1 * W.col( Cx.cols() );
-   }
-
-  // the rows not involving u, reduced to independent ones
-  const Mat M2 = U2.transpose() * Cx;
-  const Vec e2 = U2.transpose() * e;
-  auto d2 = rank_reveal( M2 , tol , scale , use_qr , false , n_qr , n_svd );
-  const Index r2 = d2.rank , m2 = M2.rows();
-  st.T = d2.U.leftCols( r2 ).transpose();
-  st.Gam = st.T * M2;
-  st.gam = st.T * e2;
-  if( r2 < m2 )
-   st.incons =
-     ( d2.U.rightCols( m2 - r2 ).transpose() * e2 ).cwiseAbs().maxCoeff();
-  st.dropped = m2 - r2;
-  st.to_go = r2;
-
-  // minimization over zeta
-  if( nu > rk ) {
-   const Mat Z = V2.transpose() * Quu * V2;
-   Mat Y( nu - rk , Kc.cols() + 1 );
-   Y.leftCols( Kc.cols() ) = V2.transpose() * ( Quu * Kc + Qux );
-   Y.col( Kc.cols() ) = V2.transpose() * ( Quu * kc + qu );
-   const Mat X = psd_solve( Z , Y );
-   st.K = Kc - V2 * X.leftCols( Kc.cols() );
-   st.k = kc - V2 * X.col( Kc.cols() );
-   }
-  else {
-   st.K = std::move( Kc );
-   st.k = std::move( kc );
-   }
-
-  const Mat QuuK = Quu * st.K;
-  st.P = Qxx + st.K.transpose() * QuuK + st.K.transpose() * Qux +
-	 Qux.transpose() * st.K;
-  st.P = ( st.P + st.P.transpose() ) / 2;
-  st.p = qx + st.K.transpose() * ( Quu * st.k ) + st.K.transpose() * qu +
-	 Qux.transpose() * st.k;
-
-  st.Quu = Quu;
-  st.Qux = Qux;
-  st.qu = qu;
-  st.U = std::move( d.U );
-  st.V = std::move( d.V );
-  st.sigma = std::move( d.s );
-  st.L = std::move( d.L );
-  st.rk = rk;
-  st.lkind = d.kind;
-  };
-
- // stage N: no input
- if( top == N ) {
-  const Index nx = Q[ N ].rows();
-  v_st[ N ].m = G[ N ].rows();
-  step( v_st[ N ] , Q[ N ] , Mat( 0 , 0 ) , Mat( 0 , nx ) , q[ N ] , Vec( 0 ) ,
-	G[ N ] ,
-	Mat( G[ N ].rows() , 0 ) , g[ N ] );
-  }
-
- for( Index k = std::min( top + 1 , N ) ; k-- > 0 ; ) {
-  const Stage & nx = v_st[ k + 1 ];
-  const Mat & P = nx.P , & Gam = nx.Gam;
-  const Vec & p = nx.p , & gam = nx.gam;
-  const Vec pb = p + P * c[ k ];
-  const Mat PA = P * A[ k ] , PB = P * B[ k ];
-  const Mat Qxx = Q[ k ] + A[ k ].transpose() * PA;
-  const Mat Quu = R[ k ] + B[ k ].transpose() * PB;
-  const Mat Qux = S[ k ] + B[ k ].transpose() * PA;
-  const Vec qx = q[ k ] + A[ k ].transpose() * pb;
-  const Vec qu = r[ k ] + B[ k ].transpose() * pb;
-
-  const Index mk = G[ k ].rows() , rg = Gam.rows();
-  Mat Cx( mk + rg , A[ k ].cols() ) , Cu( mk + rg , B[ k ].cols() );
-  Vec e( mk + rg );
-  Cx.topRows( mk ) = G[ k ];
-  Cu.topRows( mk ) = H[ k ];
-  e.head( mk ) = g[ k ];
-  if( rg ) {
-   Cx.bottomRows( rg ) = Gam * A[ k ];
-   Cu.bottomRows( rg ) = Gam * B[ k ];
-   e.tail( rg ) = gam - Gam * c[ k ];
-   }
-  v_st[ k ].m = mk;
-  step( v_st[ k ] , Qxx , Quu , Qux , qx , qu , Cx , Cu , e );
-  }
-
- // x_0 minimizes the cost-to-go on the constraint-to-go
- {
-  const Mat P0 = v_st[ 0 ].P , G0 = v_st[ 0 ].Gam;
-  const Vec p0 = v_st[ 0 ].p , g0 = v_st[ 0 ].gam;
-  v_st[ N + 1 ].m = 0;
-  step( v_st[ N + 1 ] , Mat( 0 , 0 ) , P0 , Mat( P0.rows() , 0 ) , Vec( 0 ) ,
-	p0 ,
-	Mat( G0.rows() , 0 ) , G0 , g0 );
-  }
-
- // the multipliers pi of the rows C_x x + C_u u = e of a stage
- auto mult = []( const Stage & st , const Vec & xk , const Vec & uk ,
-		 const Vec & nu ) {
-  const Index rk = st.rk , m = st.U.rows();
-  Vec pi = st.U.rightCols( m - rk ) * ( st.T.transpose() * nu );
-  if( rk ) {
-   const Vec gu = st.Quu * uk + st.Qux * xk + st.qu;
-   if( ! st.lkind )
-    pi -=
-      st.U.leftCols( rk ) *
-      ( ( st.V.leftCols( rk ).transpose() * gu ).cwiseQuotient( st.sigma ) );
-   else {
-    Vec w = st.V.leftCols( rk ).transpose() * gu;
-    if( st.lkind == 1 )
-     st.L.triangularView< Eigen::Upper >().transpose().solveInPlace( w );
-    else
-     st.L.triangularView< Eigen::Lower >().transpose().solveInPlace( w );
-    pi -= st.U.leftCols( rk ) * w;
-    }
-   }
-  return( pi );
-  };
-
- // the forward sweep
- x.assign( N + 1 , Vec() );
- u.assign( N , Vec() );
- mu.assign( N + 1 , Vec() );
- x[ 0 ] = v_st[ N + 1 ].k;
- Vec nu = mult( v_st[ N + 1 ] , Vec( 0 ) , x[ 0 ] , Vec( 0 ) );
- for( Index k = 0 ; k < N ; ++k ) {
-  const Stage & st = v_st[ k ];
-  u[ k ] = st.K * x[ k ] + st.k;
-  x[ k + 1 ] = A[ k ] * x[ k ] + B[ k ] * u[ k ] + c[ k ];
-  const Vec pi = mult( st , x[ k ] , u[ k ] , nu );
-  mu[ k ] = pi.head( st.m );
-  nu = pi.tail( pi.size() - st.m );
-  }
- mu[ N ] = mult( v_st[ N ] , x[ N ] , Vec( 0 ) , nu );
-
- return( totals() );
-
- }  // end( HQPStageSolver::StageEQP::solve )
 
 /*--------------------------------------------------------------------------*/
 /*-------------------------- OTHER INITIALIZATIONS -------------------------*/
@@ -630,11 +147,21 @@ void HQPStageSolver::set_par( idx_type par , int value )
    break;
   case( intIncremental ):
   case( intRankQR ):
+  case( intSplit ):
    if( ( value < 0 ) || ( value > 1 ) )
     throw( std::invalid_argument( "HQPStageSolver::set_par: " +
 				  int_par_idx2str( par ) +
 				  " is not 0 or 1" ) );
-   ( par == intIncremental ? f_incremental : f_rank_qr ) = value;
+   ( par == intIncremental ? f_incremental :
+     par == intRankQR ? f_rank_qr : f_split ) = value;
+   break;
+  case( intSplitGroup ):
+   if( value < 0 )
+    throw( std::invalid_argument( "HQPStageSolver::set_par: negative "
+				  "intSplitGroup" ) );
+   if( value != f_split_group )
+    f_groups_ok = false;
+   f_split_group = value;
    break;
   case( intMaxIter ):
    f_max_iter = std::max( value , 1 );
@@ -829,7 +356,134 @@ void HQPStageSolver::build_stages( const HQPBlock & hb )
    v_in_rows[ i ] = stage_row( hb.get_C( q ) , h , is.empty() ? N : is[ i ] );
    }
   }
+ f_groups_ok = false;
  }  // end( HQPStageSolver::build_stages )
+
+/*--------------------------------------------------------------------------*/
+
+void HQPStageSolver::build_groups( const HQPBlock & hb )
+{
+ const auto sub = hb.get_subsystems();
+ const Index n = hb.get_num_var() , N = f_N , ns = sub.num;
+
+ // the group of each subsystem
+ std::vector< Index > grp( ns );
+ if( f_split_group > 0 )
+  for( Index b = 0 ; b < ns ; ++b )
+   grp[ b ] = b / Index( f_split_group );
+ else {
+  // the rows coupling each subsystem, of all the levels
+  std::vector< std::vector< Index > > rows( ns );
+  auto coupling = [ & ]( const HQPBlock::SparseMatrix & M , Index first ,
+			 const std::vector< Index > & own , Index tag ) {
+   for( Index h = 0 ; h < Index( M.rows() ) ; ++h ) {
+    if( own[ first + h ] != Inf< Index >() )
+     continue;
+    for( HQPBlock::SparseMatrix::InnerIterator it( M , h ) ; it ; ++it ) {
+     auto & r = rows[ sub.col[ it.col() ] ];
+     if( r.empty() || ( r.back() != tag + first + h ) )
+      r.push_back( tag + first + h );
+     }
+    }
+   };
+  const Index neq = hb.get_eq_start( hb.get_num_levels() );
+  for( Index q = 0 ; q < hb.get_num_levels() ; ++q ) {
+   coupling( hb.get_A( q ) , hb.get_eq_start( q ) , sub.eq_owner , 0 );
+   coupling( hb.get_C( q ) , hb.get_ineq_start( q ) , sub.ineq_owner ,
+	     neq );
+   }
+  std::map< std::vector< Index > , Index > of;
+  Index ng = 0;
+  for( Index b = 0 ; b < ns ; ++b )
+   if( rows[ b ].empty() )
+    grp[ b ] = ng++;
+   else {
+    auto it = of.find( rows[ b ] );
+    if( it == of.end() )
+     it = of.emplace( rows[ b ] , ng++ ).first;
+    grp[ b ] = it->second;
+    }
+  }
+
+ // the group of each component of each x_k = ( s_k , u_{k-1} ) and u_k
+ const auto & vs = hb.get_var_stage();
+ const auto & vt = hb.get_var_state();
+ v_gx.assign( N + 1 , {} );
+ v_gu.assign( N , {} );
+ for( Index k = 0 ; k <= N ; ++k )
+  v_gx[ k ].assign( v_ns[ k ] + ( k ? v_nu[ k - 1 ] : 0 ) , 0 );
+ for( Index k = 0 ; k < N ; ++k )
+  v_gu[ k ].assign( v_nu[ k ] , 0 );
+ for( Index j = 0 ; j < n ; ++j ) {
+  const Index b = grp[ sub.col[ j ] ] , k = vs[ j ];
+  if( vt[ j ] )
+   v_gx[ k ][ v_pos[ j ] ] = b;
+  else {
+   v_gu[ k ][ v_pos[ j ] ] = b;
+   v_gx[ k + 1 ][ v_ns[ k + 1 ] + v_pos[ j ] ] = b;
+   }
+  }
+ f_groups_ok = true;
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void HQPStageSolver::set_split( void )
+{
+ if( ! f_split ) {
+  f_eqp.clear_split();
+  return;
+  }
+ const auto & hb = *f_hb;
+ if( ! f_groups_ok )
+  build_groups( hb );
+
+ // J = K_c + 1, K_c the largest stage of a row coupling two groups among
+ // the hard rows and the tasks of the level
+ const Index N = f_N;
+ const auto & vs = hb.get_var_stage();
+ const auto & vt = hb.get_var_state();
+ Index J = 0;
+ auto see = [ & ]( const StageRow & sr , const HQPBlock::SparseMatrix & M ,
+		   Index h ) {
+  if( sr.empty || ( sr.stage < J ) )
+   return;
+  Index b = Inf< Index >();
+  for( HQPBlock::SparseMatrix::InnerIterator it( M , h ) ; it ; ++it ) {
+   if( it.value() == 0 )
+    continue;
+   const Index j = it.col();
+   const Index g = vt[ j ] ? v_gx[ vs[ j ] ][ v_pos[ j ] ]
+			   : v_gu[ vs[ j ] ][ v_pos[ j ] ];
+   if( b == Inf< Index >() )
+    b = g;
+   else
+    if( g != b ) {
+     J = sr.stage + 1;
+     return;
+     }
+   }
+  };
+ for( const auto & hr : v_hard )
+  if( hr.eq )
+   see( v_eq_rows[ hr.i ] , hb.get_A( hr.q ) , hr.h );
+  else
+   see( v_in_rows[ hr.i ] , hb.get_C( hr.q ) , hr.h );
+ if( f_p != f_dyn )
+  for( Index h = 0 ; h < hb.get_num_eq_rows( f_p ) ; ++h )
+   see( v_eq_rows[ hb.get_eq_start( f_p ) + h ] , hb.get_A( f_p ) , h );
+ for( auto i : v_task_in )
+  see( v_in_rows[ i ] , hb.get_C( f_p ) , i - hb.get_ineq_start( f_p ) );
+
+ // at the level of the dynamics, the slack of s_{k+1,i} is in its group
+ auto gu = v_gu;
+ if( f_p == f_dyn )
+  for( Index k = 0 ; k < N ; ++k )
+   gu[ k ].insert( gu[ k ].end() , v_gx[ k + 1 ].begin() ,
+		   v_gx[ k + 1 ].begin() + v_ns[ k + 1 ] );
+ f_eqp.set_split( J , v_gx , std::move( gu ) );
+ f_split_stage = J;
+ }
 
 /*--------------------------------------------------------------------------*/
 
@@ -1065,6 +719,7 @@ void HQPStageSolver::solve_eqp( const std::vector< char > & work ,
  double tol = f_rank_tol , incons = 0;
  for( ; ; ) {
   incons = E.solve( tol );
+  f_was_split |= E.last_split;
   f_steps += E.steps;
   f_n_qr += E.n_qr;
   f_n_svd += E.n_svd;
@@ -1209,6 +864,8 @@ int HQPStageSolver::compute( bool changedvars )
  f_iter = 0;
  f_incons = 0;
  f_steps = f_n_qr = f_n_svd = 0;
+ f_was_split = false;
+ f_split_stage = 0;
  f_status = kError;
 
  auto hb = dynamic_cast< HQPBlock * >( f_Block );
@@ -1360,6 +1017,7 @@ int HQPStageSolver::compute( bool changedvars )
  v_eqp_scale.assign( N + 1 , {} );
  v_st_viol.assign( N + 1 , {} );
  v_st_stale.assign( N + 1 , 1 );
+ set_split();
 
  // the starting point and the slacks of the hard rows there
  Vec z( hb->get_num_var() );
@@ -1781,6 +1439,9 @@ int HQPStageSolver::compute( bool changedvars )
   f_ws_level = f_p;
   }
 
+ if( ! f_was_split )
+  f_split_stage = 0;
+
  if( f_log && f_verb )
   *f_log << "HQPStageSolver: level " << f_p << " status " << f_status
 	 << " iterations " << f_iter
@@ -1789,6 +1450,8 @@ int HQPStageSolver::compute( bool changedvars )
 					std::to_string( f_repaired ) + ")" :
 			 " (warm)" ) : "" )
 	 << ( upd ? " refreshes " + std::to_string( f_n_refresh ) : "" )
+	 << ( f_was_split ? " split from stage " +
+			      std::to_string( f_split_stage ) : "" )
 	 << " stages " << f_steps << " QR " << f_n_qr << " SVD " << f_n_svd
 	 << " |W| " << v_W.size() << " |V| " << v_V.size() << " inconsistency "
 	 << std::setprecision( 3 ) << f_incons << " value "

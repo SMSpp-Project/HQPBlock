@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the Riccati recursion of `HQPStageSolver` can be split by the subsystems
+  of the dynamics (`intSplit` 1, 0 by default): `HQPBlock::get_subsystems()`
+  gives the connected components of the columns that the rows of the level
+  of the dynamics link and the subsystem of each row, `intSplitGroup`
+  groups them (`k > 0` consecutive ones, 1 by default, or 0 those that the
+  same rows couple), and with `K_c` the last stage of a row coupling two
+  groups among the hard rows and the tasks of the level, the stages after
+  `K_c` run a recursion for each group and the stages up to `K_c` one on
+  all the components, given the cost-to-go and the constraint-to-go of
+  stage `K_c + 1` by the groups (a primal Schur complement on that state);
+  with `intIncremental` a change of the working set at a stage after `K_c`
+  recomputes only its group, and the work matrices and the factorizations
+  of the split recursion are kept from a solve to the next one; if `K_c >=
+  N - 1`, or if there is one group, the recursion is the previous one, bit
+  by bit, otherwise the solution is the same but for rounding, and
+  `was_split()` and the log say whether it was split; the recursion is the
+  class `StageEQP` of its own header `StageEQP.h`, with `piecewise_min()`,
+  which `HQPStageSolver` keeps as `HQPStageSolver::StageEQP` and
+  `HQPStageSolver::piecewise_min()`
+
 - the nonlinear hard rows of an `HQPBlock` can be imposed as the
   `ConeConstraint` of the core, for an inner Solver that takes cones
   (MOSEK, Clarabel), with bits 8, 16 and 32 of the `static_constraints`

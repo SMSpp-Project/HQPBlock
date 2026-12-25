@@ -159,8 +159,12 @@ steps rather than computed anew at each iteration (`intResUpdate`), and the
 working set of the previous solve may be shifted by one stage, as in the
 next step of a Model Predictive Control (`intWarmStart` 2), and completed
 with the rows that its solution violates (`intWarmRepair`); a warm start
-whose objective is above that of the starting point is left. It needs only
-Eigen.
+whose objective is above that of the starting point is left. The recursion
+may be split by the subsystems of the dynamics (`intSplit`, cf.
+`HQPBlock::get_subsystems()` and `StageEQP`): the stages after the last one
+of a row coupling two subsystems run a recursion for each of them, so that
+a change of the working set there recomputes one subsystem only. It needs
+only Eigen.
 
 An `HQPBlock` is serialized into and deserialized out of netCDF, with the
 rows in compressed sparse row form and the stage structure, if any, in the
@@ -196,7 +200,8 @@ entries, weights different from 1), and those of `HQPDistBlock` (the owners
 of the rows, the copies and the consensus rows, the slacks fixed again,
 the changes of the data in and out of the pattern of a row), the stage
 structure, the Riccati recursion of `HQPStageSolver` against the dense KKT
-system on random problems with dependent rows, and `HQPStageSolver` on
+system on random problems with dependent rows, the same recursion split by
+groups of components against it, and `HQPStageSolver` on
 hierarchies whose values are known and, given instance files, on the
 instances of `data/nc4` with the stage structure against their
 solution. `HQPSolver`,

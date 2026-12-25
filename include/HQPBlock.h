@@ -392,6 +392,15 @@ class HQPBlock : public HQPLevelBlock
   Index dynamics_level;             ///< the level of the dynamics
   };
 
+ /// the independent subsystems of the dynamics [see get_subsystems()]
+ struct Subsystems
+ {
+  Index num = 0;                    ///< the number of subsystems
+  std::vector< Index > col;         ///< the subsystem of each column
+  std::vector< Index > eq_owner;    ///< that of each equality row
+  std::vector< Index > ineq_owner;  ///< that of each inequality row
+  };
+
  /// the hard rows of the hierarchy, if any
  /** The hard rows \f$ A_h x = b_h \f$ and \f$ C_h x \leq d_h \f$, which
   * belong to no level and have no slack [see HQPBlock]: A is the \f$ m_h
@@ -1218,6 +1227,21 @@ class HQPBlock : public HQPLevelBlock
  [[nodiscard]] Index get_dynamics_level( void ) const {
   return( f_stages.dynamics_level );
   }
+
+ /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the independent subsystems of the dynamics
+ /** Returns the partition of the columns into the subsystems that the
+  * dynamics does not link: two columns are in the same subsystem if an
+  * equality row of the level of the dynamics has entries on both, and the
+  * subsystems are the connected components of this relation, numbered by
+  * their first column. The owner of each equality and inequality row of
+  * all the levels, as get_b() and get_d(), is the subsystem of all its
+  * entries, and Inf< Index >() if it has entries on more than one subsystem
+  * (a coupling row) or none. Without stage data each column is a subsystem
+  * of its own. The cost is linear in the entries of the rows; nothing is
+  * kept from a call to the next. */
+
+ [[nodiscard]] Subsystems get_subsystems( void ) const;
 
 /*------------ Methods for reading the abstract representation -------------*/
  /// returns the ColVariable \f$ x \f$

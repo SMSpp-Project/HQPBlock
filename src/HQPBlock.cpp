@@ -1079,6 +1079,79 @@ void HQPBlock::serialize( netCDF::NcGroup & group ) const
  }  // end( HQPBlock::serialize )
 
 /*--------------------------------------------------------------------------*/
+/*------------------- Methods for reading the stage data -------------------*/
+/*--------------------------------------------------------------------------*/
+
+HQPBlock::Subsystems HQPBlock::get_subsystems( void ) const
+{
+ Subsystems sb;
+ const Index n = f_n;
+ sb.col.resize( n );
+
+ // the union-find of the columns over the rows of the dynamics
+ std::vector< Index > up( n );
+ for( Index j = 0 ; j < n ; ++j )
+  up[ j ] = j;
+ auto root = [ & ]( Index j ) {
+  while( up[ j ] != j )
+   j = up[ j ] = up[ up[ j ] ];
+  return( j );
+  };
+ if( f_stages.num_stages && ( f_stages.dynamics_level < v_A.size() ) ) {
+  const SparseMatrix & D = v_A[ f_stages.dynamics_level ];
+  for( Eigen::Index h = 0 ; h < D.outerSize() ; ++h ) {
+   Index r = Inf< Index >();
+   for( SparseMatrix::InnerIterator it( D , h ) ; it ; ++it ) {
+    const Index c = root( Index( it.col() ) );
+    if( r == Inf< Index >() )
+     r = c;
+    else
+     if( c != r ) {
+      up[ std::max( c , r ) ] = std::min( c , r );
+      r = std::min( c , r );
+      }
+    }
+   }
+  }
+
+ // the subsystems, numbered by their first column
+ std::vector< Index > id( n , Inf< Index >() );
+ for( Index j = 0 ; j < n ; ++j ) {
+  const Index r = root( j );
+  if( id[ r ] == Inf< Index >() )
+   id[ r ] = sb.num++;
+  sb.col[ j ] = id[ r ];
+  }
+
+ // the owner of each row
+ auto owners = [ & ]( const std::vector< SparseMatrix > & M ,
+		      std::vector< Index > & own ) {
+  for( const auto & Mp : M )
+   for( Eigen::Index h = 0 ; h < Mp.outerSize() ; ++h ) {
+    Index o = Inf< Index >();
+    bool first = true;
+    for( SparseMatrix::InnerIterator it( Mp , h ) ; it ; ++it ) {
+     const Index b = sb.col[ it.col() ];
+     if( first ) {
+      o = b;
+      first = false;
+      }
+     else
+      if( b != o ) {
+       o = Inf< Index >();
+       break;
+       }
+     }
+    own.push_back( o );
+    }
+  };
+ owners( v_A , sb.eq_owner );
+ owners( v_C , sb.ineq_owner );
+ return( sb );
+
+ }  // end( HQPBlock::get_subsystems )
+
+/*--------------------------------------------------------------------------*/
 /*-------------------- Methods for the abstract representation -------------*/
 /*--------------------------------------------------------------------------*/
 

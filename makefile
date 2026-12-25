@@ -34,13 +34,14 @@
 # macros to be exported - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
 HQPBkOBJ = $(HQPBkSDR)/obj/HQPBlock.o $(HQPBkSDR)/obj/HQPDistBlock.o \
-	$(HQPBkSDR)/obj/HQPSolver.o $(HQPBkSDR)/obj/HQPStageSolver.o
+	$(HQPBkSDR)/obj/HQPSolver.o $(HQPBkSDR)/obj/HQPStageSolver.o \
+	$(HQPBkSDR)/obj/StageEQP.o
 
 HQPBkINC = -I$(HQPBkSDR)/include
 
 HQPBkH   = $(HQPBkSDR)/include/HQPBlock.h \
 	$(HQPBkSDR)/include/HQPDistBlock.h $(HQPBkSDR)/include/HQPSolver.h \
-	$(HQPBkSDR)/include/HQPStageSolver.h
+	$(HQPBkSDR)/include/HQPStageSolver.h $(HQPBkSDR)/include/StageEQP.h
 
 # non-empty if and only if DAQP is installed in $(DAQP_ROOT), which is set by
 # extlib/makefile-libDAQP, and has daqp_set_soft_weights()
@@ -91,9 +92,14 @@ $(HQPBkSDR)/obj/HQPSolver.o: $(HQPBkSDR)/src/HQPSolver.cpp \
 	$(HQPBkINC) $(SMS++INC) $(SW)
 
 $(HQPBkSDR)/obj/HQPStageSolver.o: $(HQPBkSDR)/src/HQPStageSolver.cpp \
-	$(HQPBkSDR)/include/HQPStageSolver.h $(HQPBkSDR)/include/HQPBlock.h \
-	$(SMS++H) $(SMS++OBJ)
+	$(HQPBkSDR)/include/HQPStageSolver.h $(HQPBkSDR)/include/StageEQP.h \
+	$(HQPBkSDR)/include/HQPBlock.h $(SMS++H) $(SMS++OBJ)
 	$(CC) -c $(HQPBkSDR)/src/HQPStageSolver.cpp -o $@ \
+	$(HQPBkINC) $(SMS++INC) $(SW)
+
+$(HQPBkSDR)/obj/StageEQP.o: $(HQPBkSDR)/src/StageEQP.cpp \
+	$(HQPBkSDR)/include/StageEQP.h $(SMS++H) $(SMS++OBJ)
+	$(CC) -c $(HQPBkSDR)/src/StageEQP.cpp -o $@ \
 	$(HQPBkINC) $(SMS++INC) $(SW)
 
 ifneq ($(HQPBkDAQP),)

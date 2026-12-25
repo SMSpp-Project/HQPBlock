@@ -117,7 +117,7 @@
  *
  * - the stage structure: load() and its errors, the getters, the netCDF
  *   format with and without the stages of the rows, a file without it,
- *   and print();
+ *   print() and the subsystems of the dynamics (get_subsystems());
  *
  * - the recursion of HQPStageSolver::StageEQP against the dense KKT system
  *   of the whole horizon on random problems: rows from 0 to more than the
@@ -128,6 +128,16 @@
  *   inconsistent dependent row (reported) and no regularization; the
  *   trajectory, the objective, the rows and the stationarity with the
  *   multipliers;
+ *
+ * - the recursion of StageEQP split by groups (set_split()) on random
+ *   problems made of independent ones with their components shuffled, rows
+ *   and costs coupling the groups up to each stage K_c, dependent and
+ *   inconsistent rows: the same solution and multipliers as the recursion
+ *   of all the components together, the rows and the stationarity, the
+ *   latter bit by bit with one group, K_c >= N - 1 or a stage that is not
+ *   separable, and the incremental split recursion the same as from
+ *   scratch, bit by bit, after changes of single stages (rows removed and
+ *   added, costs, the joint stages);
  *
  * - HQPStageSolver on the levels of hierarchies whose values are known (an
  *   integrator with input limits, smoothness and goals, with the stages of
@@ -140,7 +150,10 @@
  *   given stage only at its level, a Block that is not an HQPBlock, wrong
  *   parameters) and the iteration limit; the same with the residuals of the
  *   rows updated along the steps (intResUpdate) and with the warm start
- *   shifted by one stage (intWarmStart 2);
+ *   shifted by one stage (intWarmStart 2); two integrators coupled at
+ *   stage 0 and at the last one, each level solved from the same point with
+ *   the recursion split by the subsystems (intSplit 1) and not, the same
+ *   values, and bit by bit where it is not split;
  *
  * - HQPStageSolver::piecewise_min() against the search that computes the
  *   derivative anew on every segment, on random functions with coincident
@@ -170,7 +183,9 @@
  *
  * - with instance files as arguments, only HQPStageSolver on each of them,
  *   against the solution of each level that it carries, also with the
- *   residuals updated along the steps (intResUpdate 50), then solved again,
+ *   residuals updated along the steps (intResUpdate 50), with each level
+ *   solved from the same point with the recursion split by the subsystems
+ *   (intSplit 1) and not, bit by bit where it is not split, then again,
  *   each level starting from its own working set (at most 2 iterations
  *   per level), and on each pair of consecutive steps of the same run (the
  *   second one reached by Modification of the HQPBlock of the first one),
@@ -2013,6 +2028,41 @@ static Data integrator_data( void )
  }
 
 /*--------------------------------------------------------------------------*/
+// two integrators as above, columns 0 .. 3 and 4 .. 7, with the goals s_2
+// = 5 and 4 at level 3, level 4 s_1^a - s_1^b = 1/2 (a row of stage 0
+// coupling them) and level 5 s_2^a + s_2^b = 0 (one of stage 1 = N - 1)
+
+static Data twin_data( void )
+{
+ Data D;
+ D.n = 8;
+ D.eps = 1e-10;
+ const Data I = integrator_data();
+ auto twice = [ & ]( const Mat & M ) {
+  Mat T = Mat::Zero( 2 * M.rows() , 8 );
+  T.topLeftCorner( M.rows() , 4 ) = M;
+  T.bottomRightCorner( M.rows() , 4 ) = M;
+  return( T );
+  };
+ Mat A3 = Mat::Zero( 2 , 8 ) , A4 = Mat::Zero( 1 , 8 ) ,
+     A5 = Mat::Zero( 1 , 8 );
+ A3( 0 , 3 ) = A3( 1 , 7 ) = 1;
+ A4( 0 , 2 ) = 1;
+ A4( 0 , 6 ) = -1;
+ A5( 0 , 3 ) = A5( 0 , 7 ) = 1;
+ D.A = { twice( I.A[ 0 ] ) , Mat( 0 , 8 ) , Mat( 0 , 8 ) , A3 , A4 , A5 };
+ D.b = { { 0 , 0 , 0 , 0 } , {} , {} , { 5 , 4 } , { 0.5 } , { 0 } };
+ D.C = { Mat( 0 , 8 ) , twice( I.C[ 1 ] ) , twice( I.C[ 2 ] ) ,
+	 Mat( 0 , 8 ) , Mat( 0 , 8 ) , Mat( 0 , 8 ) };
+ D.d = { {} , { 1 , 1 , 1 , 1 , 1 , 1 , 1 , 1 } ,
+	 { 0.5 , 0.5 , 0.5 , 0.5 } , {} , {} , {} };
+ D.st.num_stages = 2;
+ D.st.var_stage = { 0 , 1 , 1 , 2 , 0 , 1 , 1 , 2 };
+ D.st.var_state = { 0 , 0 , 1 , 1 , 0 , 0 , 1 , 1 };
+ return( D );
+ }
+
+/*--------------------------------------------------------------------------*/
 // one stage with the initial state as a column, s_0 , u_0 , s_1: level 0
 // the dynamics s_1 = s_0 + u_0, level 1 s_0 = 3 (a row of stage 0 on x_0
 // only), level 2 |u_0| <= 1, level 3 s_1 = 0, which the others keep at 2
@@ -2053,24 +2103,86 @@ struct Cascade
  int warm = 1;    // intWarmStart of the Solvers
  int res = 0;     // intResUpdate of the Solvers
  int repair = 0;  // intWarmRepair of the Solvers
+ int split = 0;   // intSplit of the Solvers
+ std::vector< HQPStageSolver * > t;  // the twins of run_twin()
 
  explicit Cascade( HQPBlock & b , int w = 1 , int r = 0 , int k = 0 )
   : block( b ) , warm( w ) , res( r ) , repair( k ) { }
 
  ~Cascade() { block.unregister_Solvers( true ); }
 
+ HQPStageSolver * make( int sp ) {
+  auto x = dynamic_cast< HQPStageSolver * >(
+    Solver::new_Solver( "HQPStageSolver" ) );
+  x->set_Block( &block );
+  x->set_par( HQPStageSolver::intWarmStart , warm );
+  x->set_par( HQPStageSolver::intResUpdate , res );
+  x->set_par( HQPStageSolver::intWarmRepair , repair );
+  x->set_par( HQPStageSolver::intSplit , sp );
+  block.register_Solver( x );
+  return( x );
+  }
+
  HQPStageSolver * solver( Index p ) {
-  while( s.size() <= p ) {
-   auto x = dynamic_cast< HQPStageSolver * >(
-     Solver::new_Solver( "HQPStageSolver" ) );
-   x->set_Block( &block );
-   x->set_par( HQPStageSolver::intWarmStart , warm );
-   x->set_par( HQPStageSolver::intResUpdate , res );
-   x->set_par( HQPStageSolver::intWarmRepair , repair );
-   block.register_Solver( x );
-   s.push_back( x );
-   }
+  while( s.size() <= p )
+   s.push_back( make( split ) );
   return( s[ p ] );
+  }
+
+ // a level solved by a twin with intSplit 0 and by the Solver from the
+ // same point: the largest difference of their x, whether they are the
+ // same bit by bit, whether the Solver split the recursion, the iterations
+ struct Twin
+ {
+  double dx = 0;
+  bool same = true;
+  bool split = false;
+  long ti = 0 , si = 0;
+  };
+
+ // as run(), each level solved first by its twin
+ std::vector< double > run_twin( std::vector< Twin > & tw ) {
+  generate( block );
+  block.reset_levels( true );
+  block.set_center( {} );
+  iter = 0;
+  status = Solver::kOK;
+  tw.clear();
+  std::vector< double > val;
+  for( Index p = 0 ; p < block.get_num_levels() ; ++p ) {
+   while( t.size() <= p )
+    t.push_back( make( 0 ) );
+   Twin w;
+   Vec xs , x0 , xv;
+   block.get_x_values( xs );
+   const int s0 = t[ p ]->compute();
+   w.ti = t[ p ]->get_elapsed_iterations();
+   t[ p ]->get_var_solution();
+   block.get_x_values( x0 );
+   block.set_x_values( xs );
+   auto x = solver( p );
+   const int st = x->compute();
+   w.si = x->get_elapsed_iterations();
+   w.split = x->was_split();
+   iter += w.si;
+   for( int r : { s0 , st } )
+    if( ( r != Solver::kOK ) && ( status == Solver::kOK ) )
+     status = r;
+   x->get_var_solution();
+   block.get_x_values( xv );
+   for( Index j = 0 ; j < xv.size() ; ++j )
+    w.dx = std::max( w.dx , std::abs( xv[ j ] - x0[ j ] ) );
+   w.same = ! std::memcmp( xv.data() , x0.data() ,
+			   sizeof( double ) * xv.size() );
+   tw.push_back( w );
+   Vec v , ws;
+   val.push_back( block.level_slacks( p , v , ws ) );
+   if( p + 1 < block.get_num_levels() ) {
+    block.set_center( xv );
+    block.next_level();
+    }
+   }
+  return( val );
   }
 
  // the value of each level
@@ -2132,6 +2244,27 @@ static void test_stage_data( void )
  CHECK( block.get_var_state() == std::vector< Index >( { 0 , 0 , 1 , 1 } ) );
  CHECK( block.get_eq_stage().empty() && block.get_ineq_stage().empty() );
  CHECK( block.get_dynamics_level() == 0 );
+
+ // the subsystems of the dynamics: one for the integrator, two for the
+ // twins, whose rows of levels 4 and 5 couple them
+ {
+  auto sb = block.get_subsystems();
+  CHECK( ( sb.num == 1 ) && ( sb.col == std::vector< Index >( 4 , 0 ) ) );
+  HQPBlock tw;
+  load( tw , twin_data() );
+  sb = tw.get_subsystems();
+  const Index I = Inf< Index >();
+  CHECK( sb.num == 2 );
+  CHECK( sb.col == std::vector< Index >( { 0 , 0 , 0 , 0 , 1 , 1 , 1 , 1 } ) );
+  CHECK( sb.eq_owner ==
+	 std::vector< Index >( { 0 , 0 , 1 , 1 , 0 , 1 , I , I } ) );
+  CHECK( sb.ineq_owner == std::vector< Index >( { 0 , 0 , 0 , 0 , 1 , 1 ,
+						  1 , 1 , 0 , 0 , 1 , 1 } ) );
+  HQPBlock nb;
+  load( nb , edge_data() );
+  sb = nb.get_subsystems();
+  CHECK( sb.num == nb.get_num_var() );
+  }
 
  // no stage structure: an HQPBlock as before
  load( block , edge_data() );
@@ -2255,14 +2388,17 @@ enum Dependent {
 // a random StageEQP with nx[ k ] states and nu[ k ] inputs at stage k,
 // mrow[ k ] rows (k = 0 .. N, mrow[ N ] those on x_N), ntask task rows per
 // stage in the cost and the regularization eps; the rows hold at a random
-// trajectory, unless kInconsistent, which moves one dependent row; the
+// trajectory (in xo and uo if given), unless kInconsistent, which moves one
+// dependent row; the
 // coefficients of the rows on x are multiplied by gs, so that the inputs
 // they fix do not make the closed loop unstable
 
 static EQP random_eqp( unsigned seed , const std::vector< Index > & nx ,
 		       const std::vector< Index > & nu ,
 		       const std::vector< Index > & mrow , Index ntask ,
-		       double eps , int dep , double gs = 1 )
+		       double eps , int dep , double gs = 1 ,
+		       std::vector< Eigen::VectorXd > * xo = nullptr ,
+		       std::vector< Eigen::VectorXd > * uo = nullptr )
 {
  std::mt19937 g( seed );
  std::normal_distribution< double > nd( 0 , 1 );
@@ -2343,6 +2479,10 @@ static EQP random_eqp( unsigned seed , const std::vector< Index > & nx ,
     }
  // the rows of x_N have no input
  e.H[ N ].resize( e.G[ N ].rows() , 0 );
+ if( xo )
+  *xo = xb;
+ if( uo )
+  *uo = ub;
  return( e );
  }
 
@@ -2607,6 +2747,406 @@ static void test_recursion( void )
  }
 
 /*--------------------------------------------------------------------------*/
+// the data of e in a new StageEQP
+
+static EQP eqp_data( const EQP & e )
+{
+ EQP f;
+ f.resize( e.num_stages() );
+ f.A = e.A;
+ f.B = e.B;
+ f.c = e.c;
+ f.Q = e.Q;
+ f.S = e.S;
+ f.R = e.R;
+ f.q = e.q;
+ f.r = e.r;
+ f.G = e.G;
+ f.H = e.H;
+ f.g = e.g;
+ return( f );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the vectors of a and b are the same, bit by bit
+
+static bool same_bits( const std::vector< EVec > & a ,
+		       const std::vector< EVec > & b )
+{
+ if( a.size() != b.size() )
+  return( false );
+ for( Index k = 0 ; k < a.size() ; ++k )
+  if( ( a[ k ].size() != b[ k ].size() ) ||
+      ( a[ k ].size() &&
+	std::memcmp( a[ k ].data() , b[ k ].data() ,
+		     sizeof( double ) * a[ k ].size() ) ) )
+   return( false );
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
+// the largest difference of the vectors of a and b, and the largest
+// absolute value in b
+
+static double max_diff( const std::vector< EVec > & a ,
+			const std::vector< EVec > & b , double & sc )
+{
+ double d = 0;
+ for( Index k = 0 ; k < b.size() ; ++k )
+  if( b[ k ].size() ) {
+   d = std::max( d , ( a[ k ] - b[ k ] ).lpNorm< Eigen::Infinity >() );
+   sc = std::max( sc , b[ k ].lpNorm< Eigen::Infinity >() );
+   }
+ return( d );
+ }
+
+/*--------------------------------------------------------------------------*/
+// nb random StageEQP over N stages side by side, the components of each
+// x_k and u_k and the rows of each stage shuffled, with 1 or 2 rows and a
+// task coupling all of them at each stage up to Kc (none if Kc < 0), which
+// hold at the trajectory; the group of each component in gx and gu
+
+struct SplitEQP
+{
+ EQP e;
+ std::vector< std::vector< Index > > gx , gu;
+ };
+
+static SplitEQP split_eqp( unsigned seed , Index nb , Index N , int Kc ,
+			   int dep )
+{
+ std::mt19937 g( seed );
+ std::normal_distribution< double > nd( 0 , 1 );
+ auto shuffled = [ & ]( Index n ) {
+  std::vector< Index > p( n );
+  for( Index i = 0 ; i < n ; ++i )
+   p[ i ] = i;
+  std::shuffle( p.begin() , p.end() , g );
+  return( p );
+  };
+
+ // the parts, and where each of their components goes
+ std::vector< EQP > part;
+ std::vector< std::vector< EVec > > xb( nb ) , ub( nb );
+ std::vector< std::vector< Index > > ox( nb ) , ou( nb );
+ std::vector< Index > nx( N + 1 , 0 ) , nu( N , 0 ) , nr( N + 1 , 0 );
+ for( Index b = 0 ; b < nb ; ++b ) {
+  // the states of a part keep their size, as those of a robot, but x_0
+  // may have none: a state that changes its size makes rows on it at a
+  // stage almost dependent at the earlier ones, through the A_k, and the
+  // problem ill-conditioned
+  std::vector< Index > px( N + 1 ) , pu( N ) , pm( N + 1 );
+  const Index ns = 1 + g() % 4;
+  for( Index k = 0 ; k <= N ; ++k ) {
+   px[ k ] = ( k || ( g() % 3 ) ) ? ns : 0;
+   pm[ k ] = g() % 3;
+   if( k < N )
+    pu[ k ] = g() % 3;
+   }
+  if( ( b == 0 ) && ( dep & kInStage ) )
+   pm[ 1 ] = 2;  // a dependent row there
+  const int db = ( b == 0 ) ? dep : ( dep & ~kInconsistent );
+  part.push_back( random_eqp( g() , px , pu , pm , 1 + g() % 2 , 1e-4 , db ,
+			      1 , &xb[ b ] , &ub[ b ] ) );
+  ox[ b ].resize( N + 1 );
+  ou[ b ].resize( N );
+  for( Index k = 0 ; k <= N ; ++k ) {
+   ox[ b ][ k ] = nx[ k ];
+   nx[ k ] += px[ k ];
+   nr[ k ] += part[ b ].G[ k ].rows();
+   if( k < N ) {
+    ou[ b ][ k ] = nu[ k ];
+    nu[ k ] += pu[ k ];
+    }
+   }
+  }
+ std::vector< std::vector< Index > > sx( N + 1 ) , su( N ) , sr( N + 1 );
+ for( Index k = 0 ; k <= N ; ++k ) {
+  sx[ k ] = shuffled( nx[ k ] );
+  sr[ k ] = shuffled( nr[ k ] );
+  if( k < N )
+   su[ k ] = shuffled( nu[ k ] );
+  }
+
+ SplitEQP sp;
+ EQP & e = sp.e;
+ e.resize( N );
+ sp.gx.resize( N + 1 );
+ sp.gu.resize( N );
+ std::vector< EVec > X( N + 1 ) , U( N );
+ for( Index k = 0 ; k <= N ; ++k ) {
+  const Index m = k < N ? nu[ k ] : 0;
+  e.Q[ k ] = Mat::Zero( nx[ k ] , nx[ k ] );
+  e.q[ k ] = EVec::Zero( nx[ k ] );
+  e.G[ k ] = Mat::Zero( nr[ k ] , nx[ k ] );
+  e.H[ k ] = Mat::Zero( nr[ k ] , m );
+  e.g[ k ] = EVec::Zero( nr[ k ] );
+  X[ k ] = EVec::Zero( nx[ k ] );
+  sp.gx[ k ].resize( nx[ k ] );
+  if( k < N ) {
+   e.A[ k ] = Mat::Zero( nx[ k + 1 ] , nx[ k ] );
+   e.B[ k ] = Mat::Zero( nx[ k + 1 ] , m );
+   e.c[ k ] = EVec::Zero( nx[ k + 1 ] );
+   e.S[ k ] = Mat::Zero( m , nx[ k ] );
+   e.R[ k ] = Mat::Zero( m , m );
+   e.r[ k ] = EVec::Zero( m );
+   U[ k ] = EVec::Zero( m );
+   sp.gu[ k ].resize( m );
+   }
+  Index r0 = 0;
+  for( Index b = 0 ; b < nb ; ++b ) {
+   const EQP & f = part[ b ];
+   auto ix = [ & ]( Index kk , Index i ) { return( sx[ kk ][ ox[ b ][ kk ] +
+						      i ] ); };
+   auto iu = [ & ]( Index i ) { return( su[ k ][ ou[ b ][ k ] + i ] ); };
+   const Index fx = f.Q[ k ].rows() , fu = k < N ? f.R[ k ].rows() : 0;
+   for( Index i = 0 ; i < fx ; ++i ) {
+    sp.gx[ k ][ ix( k , i ) ] = b;
+    X[ k ]( ix( k , i ) ) = xb[ b ][ k ]( i );
+    e.q[ k ]( ix( k , i ) ) = f.q[ k ]( i );
+    for( Index j = 0 ; j < fx ; ++j )
+     e.Q[ k ]( ix( k , i ) , ix( k , j ) ) = f.Q[ k ]( i , j );
+    }
+   for( Index h = 0 ; h < Index( f.G[ k ].rows() ) ; ++h ) {
+    const Index rr = sr[ k ][ r0 + h ];
+    e.g[ k ]( rr ) = f.g[ k ]( h );
+    for( Index i = 0 ; i < fx ; ++i )
+     e.G[ k ]( rr , ix( k , i ) ) = f.G[ k ]( h , i );
+    for( Index i = 0 ; i < fu ; ++i )
+     e.H[ k ]( rr , iu( i ) ) = f.H[ k ]( h , i );
+    }
+   r0 += f.G[ k ].rows();
+   if( k == N )
+    continue;
+   const Index f1 = f.A[ k ].rows();
+   for( Index i = 0 ; i < fu ; ++i ) {
+    sp.gu[ k ][ iu( i ) ] = b;
+    U[ k ]( iu( i ) ) = ub[ b ][ k ]( i );
+    e.r[ k ]( iu( i ) ) = f.r[ k ]( i );
+    for( Index j = 0 ; j < fu ; ++j )
+     e.R[ k ]( iu( i ) , iu( j ) ) = f.R[ k ]( i , j );
+    for( Index j = 0 ; j < fx ; ++j )
+     e.S[ k ]( iu( i ) , ix( k , j ) ) = f.S[ k ]( i , j );
+    }
+   for( Index i = 0 ; i < f1 ; ++i ) {
+    e.c[ k ]( ix( k + 1 , i ) ) = f.c[ k ]( i );
+    for( Index j = 0 ; j < fx ; ++j )
+     e.A[ k ]( ix( k + 1 , i ) , ix( k , j ) ) = f.A[ k ]( i , j );
+    for( Index j = 0 ; j < fu ; ++j )
+     e.B[ k ]( ix( k + 1 , i ) , iu( j ) ) = f.B[ k ]( i , j );
+    }
+   }
+  }
+
+ // the rows and the tasks coupling the parts, up to stage Kc
+ for( Index k = 0 ; int( k ) <= Kc ; ++k ) {
+  const Index m = k < N ? nu[ k ] : 0 , nc = 1 + g() % 2 , r = nr[ k ];
+  e.G[ k ].conservativeResize( r + nc , Eigen::NoChange );
+  e.H[ k ].conservativeResize( r + nc , Eigen::NoChange );
+  e.g[ k ].conservativeResize( r + nc );
+  for( Index h = r ; h < r + nc ; ++h ) {
+   for( Index i = 0 ; i < nx[ k ] ; ++i )
+    e.G[ k ]( h , i ) = nd( g );
+   for( Index i = 0 ; i < m ; ++i )
+    e.H[ k ]( h , i ) = nd( g );
+   e.g[ k ]( h ) = e.G[ k ].row( h ).dot( X[ k ] );
+   if( m )
+    e.g[ k ]( h ) += e.H[ k ].row( h ).dot( U[ k ] );
+   }
+  EVec a( nx[ k ] + m );
+  for( Index i = 0 ; i < a.size() ; ++i )
+   a( i ) = nd( g );
+  const double t = nd( g );
+  e.Q[ k ] += a.head( nx[ k ] ) * a.head( nx[ k ] ).transpose();
+  e.q[ k ] -= t * a.head( nx[ k ] );
+  if( m ) {
+   e.R[ k ] += a.tail( m ) * a.tail( m ).transpose();
+   e.S[ k ] += a.tail( m ) * a.head( nx[ k ] ).transpose();
+   e.r[ k ] -= t * a.tail( m );
+   }
+  }
+ return( sp );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+static void test_split_recursion( void )
+{
+ std::cout << "the recursion of StageEQP split by groups" << std::endl;
+ std::mt19937 g( 2027 );
+ std::normal_distribution< double > nd( 0 , 1 );
+ const int e0 = errors;
+ long n_split = 0 , n_stacked = 0 , n_inc = 0 , st_inc = 0 , st_scr = 0;
+ double worst_x = 0 , worst_res = 0 , worst_sta = 0;
+ const Index nbs[] = { 1 , 2 , 3 , 5 };
+ const int cases = 1200;
+ // rows that are dependent but for rounding (e.g., at a stage whose x_k
+ // has no component in a part, its rows on u_k only) are dropped as such
+ const double tol = 1e-10;
+ for( int c = 0 ; c < cases ; ++c ) {
+  const int e1 = errors;
+  const Index nb = nbs[ c % 4 ] , N = 1 + g() % 8;
+  const int Kc = int( g() % ( N + 2 ) ) - 1;
+  const int dep = ( c % 11 == 10 ) ? ( kInStage | kInconsistent ) :
+		  ( c % 5 == 4 ) ? ( kInStage | kThroughDynamics ) : kNone;
+  const bool qr = ( c % 7 != 6 );
+  SplitEQP sp = split_eqp( g() , nb , N , Kc , dep );
+  double rx = 0 , rr = 0 , rs = 0 , rm = 0 , rt = 0;
+
+  EQP es = eqp_data( sp.e ) , ep = eqp_data( sp.e );
+  es.use_qr = ep.use_qr = qr;
+  const double is = es.solve( tol );
+  ep.set_split( Index( Kc + 1 ) , sp.gx , sp.gu );
+  const double ip = ep.solve( tol );
+  const bool split = ( nb > 1 ) && ( Index( Kc + 1 ) < N );
+  CHECK( ep.last_split == split );
+  if( ! split ) {
+   ++n_stacked;
+   CHECK( same_bits( ep.x , es.x ) && same_bits( ep.u , es.u ) &&
+	  same_bits( ep.mu , es.mu ) );
+   CHECK( ! std::memcmp( &is , &ip , sizeof( double ) ) );
+   }
+  else {
+   ++n_split;
+   if( dep & kInconsistent ) {
+    CHECK( ( is > 1e-5 ) && ( ip > 1e-5 ) );
+    }
+   else {
+    // against the dense KKT system, as accurate as the recursion of all
+    // the components together, whose rank decisions on the rows of a part
+    // are relative to the scale of all of them
+    std::vector< EVec > xk , uk;
+    dense_kkt( sp.e , xk , uk );
+    double sc = 1;
+    const double es_x = std::max( max_diff( es.x , xk , sc ) ,
+				  max_diff( es.u , uk , sc ) );
+    const double ep_x = std::max( max_diff( ep.x , xk , sc ) ,
+				  max_diff( ep.u , uk , sc ) );
+    const double res = eqp_residual( ep ) , sta = eqp_stationarity( ep );
+    const double sts = eqp_stationarity( es );
+    CHECK( ip < 1e-9 );
+    CHECK( ep_x <= std::max( 1e-7 * sc , 10 * es_x ) );
+    CHECK( res <= 1e-9 * sc );
+    CHECK( sta <= std::max( 1e-7 * sc , 10 * sts ) );
+    rx = ep_x / sc;
+    rr = res / sc;
+    rs = sta / sc;
+    rm = es_x / sc;
+    rt = sts / sc;
+    worst_x = std::max( worst_x , rx );
+    worst_res = std::max( worst_res , rr );
+    worst_sta = std::max( worst_sta , rs );
+    }
+
+   // incremental, against the split recursion from scratch, after changes
+   // of single stages: a cost, a row removed, a row of one group added, a
+   // c_k, all the joint stages
+   EQP ei = eqp_data( sp.e );
+   ei.use_qr = qr;
+   ei.incremental = true;
+   ei.set_split( Index( Kc + 1 ) , sp.gx , sp.gu );
+   ei.solve( tol );
+   for( int t = 0 ; t < 6 ; ++t ) {
+    const Index k = g() % ( N + 1 );
+    const Index nx = ei.Q[ k ].rows() , m = ei.G[ k ].rows();
+    switch( g() % 5 ) {
+     case( 0 ):
+      if( nx )
+       ei.q[ k ]( g() % nx ) += nd( g );
+      break;
+     case( 1 ):
+      if( m ) {
+       const Index h = g() % m;
+       auto drop = [ & ]( Mat & M ) {
+	Mat T( M.rows() - 1 , M.cols() );
+	T << M.topRows( h ) , M.bottomRows( M.rows() - h - 1 );
+	M = T;
+	};
+       drop( ei.G[ k ] );
+       drop( ei.H[ k ] );
+       EVec v( m - 1 );
+       v << ei.g[ k ].head( h ) , ei.g[ k ].tail( m - h - 1 );
+       ei.g[ k ] = v;
+       }
+      break;
+     case( 2 ): {
+      const Index b = g() % nb;
+      ei.G[ k ].conservativeResize( m + 1 , Eigen::NoChange );
+      ei.H[ k ].conservativeResize( m + 1 , Eigen::NoChange );
+      ei.g[ k ].conservativeResize( m + 1 );
+      for( Index i = 0 ; i < nx ; ++i )
+       ei.G[ k ]( m , i ) = ( sp.gx[ k ][ i ] == b ) ? nd( g ) : 0;
+      for( Index i = 0 ; i < Index( ei.H[ k ].cols() ) ; ++i )
+       ei.H[ k ]( m , i ) = ( sp.gu[ k ][ i ] == b ) ? nd( g ) : 0;
+      ei.g[ k ]( m ) = nd( g );
+      break;
+      }
+     case( 3 ):
+      if( ( k < N ) && ei.c[ k ].size() )
+       ei.c[ k ]( g() % ei.c[ k ].size() ) += nd( g );
+      break;
+     default:
+      for( Index j = 0 ; int( j ) <= Kc ; ++j )
+       ei.touch( j );
+     }
+    ei.touch( k );
+    const double ii = ei.solve( tol );
+    EQP ef = eqp_data( ei );
+    ef.use_qr = qr;
+    ef.set_split( Index( Kc + 1 ) , sp.gx , sp.gu );
+    const double iff = ef.solve( tol );
+    CHECK( ei.last_split == ef.last_split );
+    CHECK( same_bits( ei.x , ef.x ) && same_bits( ei.u , ef.u ) &&
+	   same_bits( ei.mu , ef.mu ) );
+    CHECK( ! std::memcmp( &ii , &iff , sizeof( double ) ) );
+    CHECK( ( ei.dropped == ef.dropped ) && ( ei.to_go == ef.to_go ) );
+    ++n_inc;
+    st_inc += ei.steps;
+    st_scr += ef.steps;
+    }
+   }
+  if( errors != e1 )
+   std::cout << "  case " << c << ": " << nb << " groups, N = " << N
+	     << ", K_c = " << Kc << ", dep " << dep << ", |x - KKT| " << rx
+	     << " (not split " << rm << "), rows " << rr << ", stationarity "
+	     << rs << " (not split " << rt << ") -> KO" << std::endl;
+  }
+ std::cout << " " << cases << " random cases, " << n_split << " split and "
+	   << n_stacked << " not: |x - KKT| " << worst_x << ", rows " << worst_res
+	   << ", stationarity " << worst_sta << " (relative); " << n_inc
+	   << " incremental solves the same as from scratch, stages "
+	   << st_inc << " vs " << st_scr
+	   << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+
+ // a stage after K_c that is not separable: the recursion of all the
+ // components together, bit by bit
+ {
+  const int e1 = errors;
+  SplitEQP sp = split_eqp( 7 , 2 , 5 , 0 , kNone );
+  EQP es = eqp_data( sp.e ) , ep = eqp_data( sp.e );
+  Index i = 0 , j = 0;
+  while( sp.gx[ 4 ][ i ] != 0 )
+   ++i;
+  while( sp.gx[ 3 ][ j ] != 1 )
+   ++j;
+  es.A[ 3 ]( i , j ) = ep.A[ 3 ]( i , j ) = 0.5;
+  es.solve( 0 );
+  ep.set_split( 1 , sp.gx , sp.gu );
+  ep.solve( 0 );
+  CHECK( ! ep.last_split );
+  CHECK( same_bits( ep.x , es.x ) && same_bits( ep.u , es.u ) &&
+	 same_bits( ep.mu , es.mu ) );
+  // and the groups of wrong sizes
+  auto gx = sp.gx;
+  gx[ 2 ].pop_back();
+  ep.set_split( 1 , gx , sp.gu );
+  CHECK( throws< std::invalid_argument >( [ & ]() { ep.solve( 0 ); } ) );
+  std::cout << " a stage after K_c linking the groups, groups of wrong "
+	    << "sizes" << ( errors == e1 ? " -> OK" : " -> KO" ) << std::endl;
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
 // the minimizer on [ 0 , T ] of the convex piecewise quadratic function
 // whose derivative is b + a t + sum_i w_i max( 0 , rho_i + sigma_i t )
 // sigma_i, with the derivative computed anew on every segment
@@ -2845,6 +3385,34 @@ static void test_stage_solver( void )
 	    << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
   }
 
+ // two integrators: each level solved from the same point with the
+ // recursion split by the subsystems and not, split but at level 5, whose
+ // row couples them at stage N - 1, and there the same bit by bit; also
+ // with the subsystems grouped by the rows coupling them, which are the
+ // same for both (one group, never split)
+ for( int grp : { 1 , 0 } ) {
+  const int e0 = errors;
+  HQPBlock block;
+  load( block , twin_data() );
+  Cascade cs( block );
+  cs.split = 1;
+  for( Index p = 0 ; p < block.get_num_levels() ; ++p )
+   cs.solver( p )->set_par( HQPStageSolver::intSplitGroup , grp );
+  std::vector< Cascade::Twin > tw;
+  cs.run_twin( tw );
+  CHECK( cs.status == Solver::kOK );
+  std::cout << " two integrators, intSplitGroup " << grp << ":";
+  for( Index p = 0 ; p < tw.size() ; ++p ) {
+   CHECK( tw[ p ].split == ( grp && ( p < 5 ) ) );
+   CHECK( tw[ p ].dx <= 1e-7 );
+   if( ! tw[ p ].split )
+    CHECK( tw[ p ].same );
+   std::cout << " " << ( tw[ p ].split ? "s" : "n" ) << " " << tw[ p ].dx;
+   }
+  CHECK( cs.solver( 4 )->get_split_stage() == ( grp ? 1 : 0 ) );
+  std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+  }
+
  // what does not fit, and the parameters
  {
   const int e0 = errors;
@@ -2917,6 +3485,15 @@ static void test_stage_solver( void )
 	 HQPStageSolver::intWarmRepair );
   CHECK( s.int_par_idx2str( HQPStageSolver::intWarmRepair ) ==
 	 "intWarmRepair" );
+  CHECK( s.get_int_par( HQPStageSolver::intSplit ) == 0 );
+  CHECK( s.get_int_par( HQPStageSolver::intSplitGroup ) == 1 );
+  CHECK( s.int_par_str2idx( "intSplit" ) == HQPStageSolver::intSplit );
+  CHECK( s.int_par_idx2str( HQPStageSolver::intSplitGroup ) ==
+	 "intSplitGroup" );
+  CHECK( throws< std::invalid_argument >(
+    [ & ]() { s.set_par( HQPStageSolver::intSplit , 2 ); } ) );
+  CHECK( throws< std::invalid_argument >(
+    [ & ]() { s.set_par( HQPStageSolver::intSplitGroup , -1 ); } ) );
   s.set_par( HQPStageSolver::intWarmStart , 2 );
   CHECK( s.get_int_par( HQPStageSolver::intWarmStart ) == 2 );
   CHECK( throws< std::invalid_argument >(
@@ -3028,6 +3605,28 @@ static void test_file( const std::string & file )
   std::cout << " " << nm << ( res ? ", residuals updated" : "" )
 	    << ", solved again: " << cs.iter << " iterations"
 	    << ( errors == e1 ? " -> OK" : " -> KO" ) << std::endl;
+  }
+
+ // each level from the same point with the recursion split by the
+ // subsystems and not: the same values and x, bit by bit where not split
+ {
+  const int e1 = errors;
+  Cascade cs( *block );
+  cs.split = 1;
+  std::vector< Cascade::Twin > tw;
+  const auto val = cs.run_twin( tw );
+  CHECK( cs.status == Solver::kOK );
+  CHECK( values_are( val , ref , 1e-5 ) );
+  std::cout << " " << nm << ", recursion split, level: split, |x - not split|"
+	    << ", iterations split (not split)";
+  for( Index p = 0 ; p < tw.size() ; ++p ) {
+   CHECK( tw[ p ].dx <= 1e-6 );
+   if( ! tw[ p ].split )
+    CHECK( tw[ p ].same );
+   std::cout << " " << p << ": " << ( tw[ p ].split ? "s " : "n " )
+	     << tw[ p ].dx << " " << tw[ p ].si << " (" << tw[ p ].ti << ")";
+   }
+  std::cout << ( errors == e1 ? " -> OK" : " -> KO" ) << std::endl;
   }
  delete block;
  }
@@ -5530,6 +6129,7 @@ int main( int argc , char ** argv )
  test_dist_benders();
  test_stage_data();
  test_recursion();
+ test_split_recursion();
  test_piecewise_min();
  test_stage_solver();
  test_level_scale();

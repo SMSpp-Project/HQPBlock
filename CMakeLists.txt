@@ -120,7 +120,8 @@ target_sources(${modName} PRIVATE
         src/HQPBlock.cpp
         src/HQPDistBlock.cpp
         src/HQPSolver.cpp
-        src/HQPStageSolver.cpp)
+        src/HQPStageSolver.cpp
+        src/StageEQP.cpp)
 
 # When using target_include_directories(), PUBLIC means that any targets
 # that link to this target also need that include directory.

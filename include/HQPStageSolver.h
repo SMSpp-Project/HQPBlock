@@ -36,6 +36,8 @@
 
 #include "Solver.h"
 
+#include "StageEQP.h"
+
 /*--------------------------------------------------------------------------*/
 /*------------------------------ NAMESPACE ---------------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -232,6 +234,8 @@ class HQPStageSolver : public Solver
   intRankQR ,       ///< rank decisions by QR with column pivoting
   intResUpdate ,    ///< residuals of the rows updated along the steps
   intWarmRepair ,   ///< rows violated by the warm start added to it
+  intSplit ,        ///< recursion split by the subsystems of the dynamics
+  intSplitGroup ,   ///< how the subsystems are grouped into the split
   intLastHQPSSPar  ///< first allowed int parameter for derived classes
   };
 
@@ -244,230 +248,20 @@ class HQPStageSolver : public Solver
   };
 
 /*--------------------------------------------------------------------------*/
- /// an equality-constrained linear-quadratic problem over N stages
- /** The StageEQP class holds and solves the problem
-  *
-  * \f[
-  *   \min \sum_{k < N} \Big( \tfrac{1}{2} x_k^\top Q_k x_k + u_k^\top S_k
-  *   x_k + \tfrac{1}{2} u_k^\top R_k u_k + q_k^\top x_k + r_k^\top u_k
-  *   \Big) + \tfrac{1}{2} x_N^\top Q_N x_N + q_N^\top x_N
-  * \f]
-  *
-  * subject to \f$ x_{k+1} = A_k x_k + B_k u_k + c_k \f$ and \f$ G_k x_k +
-  * H_k u_k = g_k \f$ for \f$ k < N \f$, and \f$ G_N x_N = g_N \f$, where
-  * \f$ x_0 \f$ is free (its size may be 0) and all the sizes may change from
-  * a stage to the next one. The rows may be dependent, also through the
-  * dynamics, and solve() runs, backward from \f$ N \f$, the recursion of a
-  * cost-to-go \f$ \tfrac{1}{2} x^\top P_k x + p_k^\top x \f$ and of a
-  * constraint-to-go \f$ \Gamma_k x = \gamma_k \f$ (the rows that \f$ x_k \f$
-  * must satisfy for the stages from \f$ k \f$ on to be feasible): at stage
-  * \f$ k \f$, with \f$ P = P_{k+1} \f$ and \f$ \bar p = p_{k+1} + P c_k \f$,
-  *
-  * \f[
-  *   Q_{xx} = Q_k + A_k^\top P A_k \,,\; Q_{uu} = R_k + B_k^\top P B_k
-  *   \,,\; Q_{ux} = S_k + B_k^\top P A_k \,,\; q_x = q_k + A_k^\top \bar p
-  *   \,,\; q_u = r_k + B_k^\top \bar p \;,
-  * \f]
-  *
-  * the rows of stage \f$ k \f$ and those of \f$ \Gamma_{k+1} \f$ through
-  * the dynamics are \f$ C_x x_k + C_u u_k = e \f$, with \f$ C_x = ( G_k ;
-  * \Gamma_{k+1} A_k ) \f$, \f$ C_u = ( H_k ; \Gamma_{k+1} B_k ) \f$, \f$ e =
-  * ( g_k ; \gamma_{k+1} - \Gamma_{k+1} c_k ) \f$, and the singular value
-  * decomposition \f$ C_u = U_1 \Sigma_1 V_1^\top \f$, \f$ U = ( U_1 , U_2
-  * ) \f$, \f$ V = ( V_1 , V_2 ) \f$, gives
-  *
-  * \f[
-  *   u_k = K^c x_k + k^c + V_2 \zeta \;,\quad K^c = - V_1 \Sigma_1^{-1}
-  *   U_1^\top C_x \;,\quad k^c = V_1 \Sigma_1^{-1} U_1^\top e \;,
-  * \f]
-  *
-  * the rows \f$ U_2^\top C_x x_k = U_2^\top e \f$ being reduced to
-  * independent ones, \f$ \Gamma_k = T_k U_2^\top C_x \f$, by a second
-  * decomposition; minimizing over \f$ \zeta \f$, with \f$ Z = V_2^\top
-  * Q_{uu} V_2 \f$,
-  *
-  * \f[
-  *   K_k = K^c - V_2 Z^{-1} V_2^\top ( Q_{uu} K^c + Q_{ux} ) \;,\quad
-  *   k_k = k^c - V_2 Z^{-1} V_2^\top ( Q_{uu} k^c + q_u ) \;,
-  * \f]
-  * \f[
-  *   P_k = Q_{xx} + K_k^\top Q_{uu} K_k + K_k^\top Q_{ux} + Q_{ux}^\top K_k
-  *   \;,\quad p_k = q_x + K_k^\top Q_{uu} k_k + K_k^\top q_u + Q_{ux}^\top
-  *   k_k \;.
-  * \f]
-  *
-  * A singular value is taken as 0 if it is below \f$ \tau \max \{
-  * \sigma_1 , \| ( C_x , C_u ) \|_\infty \} \f$, \f$ \sigma_1 \f$ the
-  * largest one of the matrix, the norm the largest absolute value of an
-  * entry of the rows of the stage and \f$ \tau \f$ the largest of the
-  * tolerance given to solve() and of the machine precision times the
-  * largest size of the matrix. At stage 0, \f$ x_0 \f$ minimizes
-  * \f$ \tfrac{1}{2} x^\top P_0 x + p_0^\top x \f$ on \f$ \Gamma_0 x =
-  * \gamma_0 \f$, by the same decomposition, and a forward sweep gives the
-  * trajectory. The multipliers of the rows follow from the stationarity
-  * conditions: the costate of \f$ x_{k+1} \f$ is \f$ P_{k+1} x_{k+1} +
-  * p_{k+1} + \Gamma_{k+1}^\top \nu_{k+1} \f$, and the multipliers \f$ \pi
-  * \f$ of the rows \f$ C_x x_k + C_u u_k = e \f$, i.e., those of the rows
-  * of stage \f$ k \f$ and \f$ \nu_{k+1} \f$, are, forward from the \f$ \nu_0
-  * \f$ of stage 0,
-  *
-  * \f[
-  *   \pi = - U_1 \Sigma_1^{-1} V_1^\top ( Q_{uu} u_k + Q_{ux} x_k + q_u )
-  *   + U_2 T_k^\top \nu_k \;,
-  * \f]
-  *
-  * with the sign of the Lagrangian \f$ f + \mu^\top ( G x + H u - g ) \f$;
-  * the multipliers of dependent rows are those of minimum norm at each
-  * stage. Each stage costs \f$ O( ( n_x + n_u + m_k )^3 ) \f$, the
-  * constraint-to-go having at most \f$ n_x \f$ rows. A dependent row that is
-  * not consistent with the others is dropped as well, and the largest
-  * absolute value of the dropped combinations of the right-hand sides
-  * (\f$ U_2^\top e \f$ beyond the rank of the second decomposition, and the
-  * rows of \f$ \Gamma_0 \f$ if \f$ x_0 \f$ has size 0) is the inconsistency
-  * of the rows.
-  *
-  * With use_qr, each decomposition is first a QR factorization with column
-  * pivoting, \f$ M \Pi = Q R \f$, whose rank \f$ r \f$ is that of the
-  * diagonal entries of \f$ R \f$ above \f$ \tau \max \{ | R_{11} | , s \}
-  * \f$, \f$ s \f$ the norm above; the rank is that of the singular values
-  * if \f$ \| R_{22} \|_F \f$ (the trailing block, \f$ \sigma_{r+1} \leq
-  * \| R_{22} \|_2 \f$) is at most this bound and \f$ 1 / \| R_{11}^{-1}
-  * \|_F \f$ (the leading \f$ r \times r \f$ block, \f$ \sigma_r \geq
-  * \sigma_{\min}( R_{11} ) \f$) is above \f$ \tau \max \{ \| M \|_F , s
-  * \} \f$, \f$ | R_{11} | \leq \sigma_1 \leq \| M \|_F \f$, and then
-  * \f$ U = Q \f$, \f$ R_{22} \f$ is taken as 0 and \f$ \Sigma_1 \f$ is
-  * replaced by a triangular \f$ L \f$ such that \f$ M = U_1 L V_1^\top
-  * \f$ (\f$ L = R_{11} \f$ and \f$ V = \Pi \f$ if \f$ r \f$ is the
-  * number of columns, otherwise \f$ L^\top \f$ the factor of the QR
-  * factorization of \f$ ( R_{11} , R_{12} )^\top \f$, a complete
-  * orthogonal decomposition); otherwise, the singular value decomposition
-  * is computed. The formulae above hold with \f$ L^{-1} \f$ and \f$ L^{-\top}
-  * \f$ in place of \f$ \Sigma_1^{-1} \f$, \f$ U_1 \f$, \f$ V_1 \f$ and
-  * \f$ L \f$ spanning the same spaces.
-  *
-  * Since stage \f$ k \f$ only depends on its data and on what stage \f$ k
-  * + 1 \f$ gives it (\f$ P_{k+1} \f$, \f$ p_{k+1} \f$, \f$ \Gamma_{k+1}
-  * \f$, \f$ \gamma_{k+1} \f$), with incremental solve() recomputes the
-  * recursion only from the largest stage touched since the previous one
-  * [see touch()] down to stage 0, as in the modification of the Riccati
-  * factorization of [I. Nielsen, D. Axehill, Low-rank modifications of
-  * Riccati factorizations for model predictive control, IEEE Transactions
-  * on Automatic Control 63(3), 872-879, 2018, section 4.4], and nothing if
-  * no stage is touched and the tolerance and use_qr are those of the
-  * previous one; the result is the same as from scratch, bit by bit. */
+ /// the subproblems, solved by the Riccati recursion [see StageEQP.h]
 
- class StageEQP
- {
-  public:
-  /// the number N of stages
-  [[nodiscard]] Index num_stages( void ) const { return( A.size() ); }
+ using StageEQP = SMSpp_di_unipi_it::StageEQP;
 
-  /// resizes the data to N stages, all the matrices and vectors empty
-  /** Resizes the data to N stages, all the matrices and vectors empty, and
-   * touches all of them. */
-
-  void resize( Index N );
-
-  /// records that the data of stage k (from 0 to N) have changed
-  /** Records that some of \f$ A_k \f$, \f$ B_k \f$, \f$ c_k \f$, \f$ Q_k
-   * \f$, \f$ S_k \f$, \f$ R_k \f$, \f$ q_k \f$, \f$ r_k \f$, \f$ G_k \f$,
-   * \f$ H_k \f$ and \f$ g_k \f$ have changed, which an incremental solve()
-   * needs to know. */
-
-  void touch( Index k ) {
-   if( k < v_dirty.size() )
-    v_dirty[ k ] = 1;
-   }
-
-  /// solves the problem, with tol the tolerance of the rank decisions
-  /** Solves the problem, writing the trajectory in x and u and the
-   * multipliers of the rows of each stage in mu, and returns the
-   * inconsistency of the rows [see above]. The sizes must agree: \f$ A_k
-   * \f$ is \f$ n_{k+1} \times n_k \f$, \f$ B_k \f$ is \f$ n_{k+1} \times
-   * m_k \f$ and so on, and \f$ H_N \f$ is ignored. If \f$ Z \f$ is not
-   * positive definite (e.g., no regularization), the solution of minimum
-   * norm of its system is taken. */
-
-  double solve( double tol );
-
-  std::vector< Mat > A , B , Q , S , R , G , H;  ///< the matrices
-  std::vector< Vec > c , q , r , g;           ///< the vectors
-
-  std::vector< Vec > x , u , mu;  ///< the solution and the multipliers
-
-  Index dropped = 0;  ///< the dependent rows dropped by the last solve()
-  Index to_go = 0;    ///< the rows of the constraints-to-go in it
-
-  bool incremental = false;  ///< recompute only from the stages touched
-  bool use_qr = true;        ///< rank decisions by QR, SVD if uncertain
-
-  Index steps = 0;  ///< the stages of the recursion done by the last solve()
-  Index n_qr = 0;   ///< the QR factorizations computed by it
-  Index n_svd = 0;  ///< the singular value decompositions computed by it
-
-  protected:
-  /// what the recursion keeps of each stage
-  struct Stage
-  {
-   Mat K;          ///< the feedback
-   Vec k;          ///< the feedforward
-   Mat Quu , Qux;  ///< the Hessian blocks of the stage
-   Vec qu;         ///< the gradient block in u
-   Mat U , V;      ///< the orthogonal factors of the decomposition of C_u
-   Vec sigma;      ///< its non-zero singular values (lkind 0)
-   Mat L;          ///< its triangular factor (lkind 1 upper, 2 lower)
-   Index rk = 0;   ///< its rank
-   char lkind = 0;  ///< 0 SVD, 1 or 2 QR
-   Mat T;          ///< the independent rows of U_2^T C_x
-   Index m = 0;    ///< the number of rows of the stage
-
-   // what the stage passes to the previous one, and its counts
-   Mat P , Gam;           ///< the cost-to-go and the constraint-to-go
-   Vec p , gam;           ///< their vectors
-   double incons = 0;     ///< the inconsistency of its dropped rows
-   Index dropped = 0;     ///< its dependent rows dropped
-   Index to_go = 0;       ///< the rows of its constraint-to-go
-   };
-
-  std::vector< Stage > v_st;      ///< one for each stage, N + 1 for x_0
-  std::vector< char > v_dirty;    ///< the stages touched, 0 .. N
-  double f_tol = -1;              ///< the tolerance of the last solve()
-  bool f_qr = true;               ///< use_qr in the last solve()
-  };
-
-/*--------------------------------------------------------------------------*/
  /// the minimizer on [ 0 , T ] of a convex piecewise quadratic function
- /** Returns the minimizer on \f$ [ 0 , T ] \f$ of the convex piecewise
-  * quadratic function \f$ \Lambda \f$ whose derivative is
-  *
-  * \f[
-  *   \Lambda'( t ) = b + a t + \sum_i w_i \sigma_i \max \{ 0 , \rho_i +
-  *   \sigma_i t \} \;,
-  * \f]
-  *
-  * with \f$ a \geq 0 \f$ and \f$ w \geq 0 \f$: the objective of a level along
-  * a step, whose inequality tasks are the terms. \f$ \Lambda' \f$ is
-  * affine, \f$ \alpha + \beta t \f$, between the breakpoints \f$ t_i = -
-  * \rho_i / \sigma_i \f$ in \f$ ( 0 , T ) \f$, which are taken in increasing
-  * order from a heap: at \f$ t_i \f$ the term \f$ i \f$ enters the sums
-  * \f$ \alpha = b + \sum_i w_i \rho_i \sigma_i \f$ and \f$ \beta = a + \sum_i
-  * w_i \sigma_i^2 \f$ if \f$ \sigma_i > 0 \f$ and leaves them otherwise, up
-  * to the first segment \f$ ( t_a , t_b ) \f$ with \f$ \alpha + \beta t_b
-  * \geq 0 \f$, whose minimizer is \f$ t_a \f$ if \f$ \alpha + \beta t_a
-  * \geq 0 \f$ and \f$ - \alpha / \beta \f$ (within the segment) otherwise.
-  * On that segment and on the previous one, \f$ \alpha \f$ and \f$ \beta
-  * \f$ are computed anew from all the terms that are positive at the
-  * midpoint, and if these sums do not confirm the segment the search moves
-  * on with them; hence the result is that of computing them anew on every
-  * segment up to the first one where the derivative becomes nonnegative,
-  * bit by bit, unless the rounding makes the sign of \f$ \alpha + \beta t_b
-  * \f$ not monotone along the segments. The cost is \f$ O( l + j \log l )
-  * \f$, \f$ l \f$ the number of terms and \f$ j \f$ that of the breakpoints
-  * passed, rather than \f$ O( j l ) \f$. */
+ /** The minimizer on \f$ [ 0 , T ] \f$ of a convex piecewise quadratic
+  * function, as the search along a step needs it [see piecewise_min() in
+  * StageEQP.h]. */
 
  static double piecewise_min( double a , double b , const Vec_double & w ,
 			      const Vec_double & rho ,
-			      const Vec_double & sigma , double T );
+			      const Vec_double & sigma , double T ) {
+  return( SMSpp_di_unipi_it::piecewise_min( a , b , w , rho , sigma , T ) );
+  }
 
 /*---------------------- CONSTRUCTOR AND DESTRUCTOR ------------------------*/
  /// constructor: the HQPStageSolver has no Block
@@ -557,6 +351,27 @@ class HQPStageSolver : public Solver
   *   test of its objective as that of intWarmStart; each solve counts as
   *   an iteration, and with intLogVerb >= 1 the log says how many were
   *   taken;
+  *
+  * - intSplit [0]: 0, the recursion runs on all the components of the
+  *   stages together; 1, it is split by the subsystems of the dynamics
+  *   [see HQPBlock::get_subsystems()], grouped as intSplitGroup says:
+  *   with \f$ K_c \f$ the largest stage of a row whose entries are on two
+  *   groups, among the hard rows and the tasks of the level (-1 if there
+  *   is none), the stages after \f$ K_c \f$ run a recursion for each group
+  *   and the stages up to \f$ K_c \f$ one on all the components [see
+  *   StageEQP::set_split()], and with intIncremental == 1 a change of the
+  *   working set on a stage after \f$ K_c \f$ recomputes only the group of
+  *   the row; if \f$ K_c \geq N - 1 \f$, or if there is only one group,
+  *   the recursion is that of 0, bit by bit [see was_split()]; the
+  *   solution is the same but for rounding; the other values are
+  *   rejected;
+  *
+  * - intSplitGroup [1]: with intSplit == 1, \f$ k > 0 \f$ puts each \f$ k
+  *   \f$ consecutive subsystems (by their first column) into a group; 0
+  *   puts into a group the subsystems that the same rows of all the levels
+  *   couple (those whose entries are on more than one subsystem), each
+  *   subsystem that no such row touches being a group of its own; the
+  *   negative values are rejected;
   *
   * - intMaxIter [10000]: the maximum number of subproblems solved by a
   *   compute(), after which it stops with kStopIter;
@@ -677,7 +492,10 @@ class HQPStageSolver : public Solver
   * two rank decisions, that of \f$ C_u \f$ and that of \f$ U_2^\top C_x
   * \f$; the one of \f$ x_0 \f$ included) done by the subproblems of the
   * last compute(), \f$ N + 2 \f$ for each subproblem with intIncremental
-  * == 0 [see get_num_qr() and get_num_svd()]. */
+  * == 0 and intSplit == 0; with the split recursion, \f$ N - K_c \f$ for
+  * each group plus \f$ K_c + 2 \f$ for the joint stages if \f$ K_c \geq 0
+  * \f$, and \f$ N + 2 \f$ for each group otherwise [see get_num_qr() and
+  * get_num_svd()]. */
 
  [[nodiscard]] long get_stage_steps( void ) const { return( f_steps ); }
 
@@ -714,6 +532,17 @@ class HQPStageSolver : public Solver
 
  [[nodiscard]] int warm_repaired( void ) const { return( f_repaired ); }
 
+ /// returns true if the last compute() split the recursion
+ /** Returns true if some subproblem of the last compute() split the
+  * recursion by the subsystems of the dynamics [see intSplit], false if
+  * all of them ran it on all the components together. */
+
+ [[nodiscard]] bool was_split( void ) const { return( f_was_split ); }
+
+ /// returns \f$ K_c + 1 \f$ of the last split subproblem, 0 if none
+
+ [[nodiscard]] Index get_split_stage( void ) const { return( f_split_stage ); }
+
  /// returns the times the residuals were computed anew by the last compute()
  /** Returns the times the residuals of the rows were computed anew by the
   * last compute() with intResUpdate > 0 [see set_par()], 0 otherwise. */
@@ -743,8 +572,11 @@ class HQPStageSolver : public Solver
    return( 1 );
   if( par == intMaxIter )
    return( 10000 );
-  if( ( par == intResUpdate ) || ( par == intWarmRepair ) )
+  if( ( par == intResUpdate ) || ( par == intWarmRepair ) ||
+      ( par == intSplit ) )
    return( 0 );
+  if( par == intSplitGroup )
+   return( 1 );
   return( Solver::get_dflt_int_par( par ) );
   }
 
@@ -773,6 +605,10 @@ class HQPStageSolver : public Solver
    return( f_res_update );
   if( par == intWarmRepair )
    return( f_warm_repair );
+  if( par == intSplit )
+   return( f_split );
+  if( par == intSplitGroup )
+   return( f_split_group );
   if( par == intMaxIter )
    return( f_max_iter );
   if( par == intLogVerb )
@@ -808,6 +644,10 @@ class HQPStageSolver : public Solver
    return( intResUpdate );
   if( name == "intWarmRepair" )
    return( intWarmRepair );
+  if( name == "intSplit" )
+   return( intSplit );
+  if( name == "intSplitGroup" )
+   return( intSplitGroup );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -832,7 +672,8 @@ class HQPStageSolver : public Solver
  int_par_idx2str( idx_type idx ) const override {
   static const std::string pars[] = { "intWarmStart" , "intIncremental" ,
 				      "intRankQR" , "intResUpdate" ,
-				      "intWarmRepair" };
+				      "intWarmRepair" , "intSplit" ,
+				      "intSplitGroup" };
   if( ( idx >= intWarmStart ) && ( idx < intLastHQPSSPar ) )
    return( pars[ idx - intWarmStart ] );
   return( Solver::int_par_idx2str( idx ) );
@@ -880,6 +721,12 @@ class HQPStageSolver : public Solver
   * the dynamics does not fit [see the general notes]. */
 
  void build_stages( const HQPBlock & hb );
+
+ /// the groups of the split recursion [see intSplit and intSplitGroup]
+ void build_groups( const HQPBlock & hb );
+
+ /// the split of the recursion of the current level, if intSplit
+ void set_split( void );
 
  /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// writes the row h of the matrix M on the stages
@@ -956,6 +803,8 @@ class HQPStageSolver : public Solver
  int f_rank_qr = 1;         ///< intRankQR
  int f_res_update = 0;      ///< intResUpdate
  int f_warm_repair = 0;     ///< intWarmRepair
+ int f_split = 0;           ///< intSplit
+ int f_split_group = 1;     ///< intSplitGroup
  int f_max_iter = 10000;    ///< intMaxIter
  int f_verb = 0;            ///< intLogVerb
  double f_rank_tol = 0;     ///< dblRankTol
@@ -1000,6 +849,12 @@ class HQPStageSolver : public Solver
  std::vector< Index > v_task_in;  ///< the inequality tasks of the level
 
  StageEQP f_eqp;  ///< the subproblem
+
+ // the split recursion, computed by build_groups()
+ bool f_groups_ok = false;  ///< the groups are those of the HQPBlock
+ /// the group of each component of each x_k = ( s_k , u_{k-1} )
+ std::vector< std::vector< Index > > v_gx;
+ std::vector< std::vector< Index > > v_gu;  ///< that of each u_k
  /// for each row of each stage of the subproblem, its place in v_hard
  std::vector< std::vector< Index > > v_eqp_rows;
  /// for each row of each stage of the subproblem, the factor it is divided by
@@ -1019,6 +874,8 @@ class HQPStageSolver : public Solver
  bool f_warm = false;     ///< the last compute() started warm
  bool f_shifted = false;  ///< from the working set shifted by one stage
  int f_repaired = 0;      ///< times the working set was repaired
+ bool f_was_split = false;  ///< some subproblem split the recursion
+ Index f_split_stage = 0;   ///< the first stage split, J = K_c + 1
  long f_n_refresh = 0;    ///< the residuals computed anew in it
  long f_iter = 0;         ///< the subproblems solved in it
  double f_incons = 0;     ///< the largest inconsistency in it
