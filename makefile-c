@@ -16,8 +16,8 @@
 #                                                                            #
 #   Output: $(HQPBkOBJ)  = the final object(s) / library                     #
 #           $(HQPBkLIB)  = external libraries + -L< libdirs >                #
-#            $(HQPBkH)    = the .h files to include for HQPBlock             #
-#                $(HQPBkINC)  = the -I$( HQPBlock directory )                #
+#           $(HQPBkH)    = the .h files to include for HQPBlock              #
+#           $(HQPBkINC)  = the -I$( HQPBlock directory )                     #
 #                                                                            #
 #                             Antonio Frangioni                              #
 #                         Dipartimento di Informatica                        #
