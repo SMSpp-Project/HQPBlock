@@ -1,0 +1,26 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - dynamic-tangents-h.txt  - - - - - - - - - - - - - -
+#
+# The parameters of the separation of the cuts of the nonlinear hard rows
+# of an HQPBlock [see HQPBlock::generate_dynamic_constraints()], which the
+# unit test passes to it: those of dynamic-tangents.txt with four tangents
+# for each term, 0.5 apart.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<std::vector<double>>  # exact type
+
+8      # the number of elements in the vector
+1e-3   # the relative tolerance of a violation of a nonlinear row
+0      # the cuts at the current point
+0      # all the cuts of a row at each call
+0      # the cuts never removed
+1e-3   # the relative tolerance of a violation of a lazy row
+0      # the terms violated beyond the tolerance
+4      # four tangents for each term
+0.5    # 0.5 apart
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - END dynamic-tangents-h.txt  - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

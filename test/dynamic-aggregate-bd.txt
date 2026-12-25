@@ -1,0 +1,27 @@
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - dynamic-aggregate-bd.txt  - - - - - - - - - - - - -
+#
+# The parameters of the separation of the cuts of the nonlinear hard rows
+# of an HQPBlock [see HQPBlock::generate_dynamic_constraints()], which the
+# unit test passes to it: those of dynamic-aggregate.txt with the cuts at
+# the boundary point, the aggregate too.
+#
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+SimpleConfiguration<std::vector<double>>  # exact type
+
+9      # the number of elements in the vector
+1e-3   # the relative tolerance of a violation of a nonlinear row
+5      # the cuts at the boundary point, the aggregate
+1      # the most violated term of a row at each call
+0      # the cuts never removed
+1e-3   # the relative tolerance of a violation of a lazy row
+0      # the terms violated beyond the tolerance
+1      # one tangent for each term
+0      # the step of the tolerance, not used
+1      # candidate terms worth at least the mean share
+
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+# - - - - - - - - - - - END dynamic-aggregate-bd.txt  - - - - - - - - - - - -
+# - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

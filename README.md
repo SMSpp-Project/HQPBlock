@@ -44,7 +44,9 @@ a violated sum-exp or p-norm row can bring in, in the same lazy way, the
 linear rows that each of them implies alone (e.g., the dose of each voxel
 of an LTCP constraint above the bound that its term implies), and in the
 lifted formulation the cuts of a row can be those of its most violated
-terms covering a given fraction of its excess. The margin left to an
+terms covering a given fraction of its excess, adapted to the progress
+of the passes, with several tangents of each term at once and the terms
+far below their mean share left in one aggregate cut. The margin left to an
 inequality row when its slack is fixed can be relative to its excess (the
 default), to its value, or to the value of which the row is the logarithm,
 which with the LTCP of TROTS in the logarithmic form is the margin of the
