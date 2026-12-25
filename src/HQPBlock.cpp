@@ -1866,6 +1866,8 @@ void HQPBlock::generate_dynamic_constraints( Configuration * dycc )
        }
      const double sc2 = viol_scale( { u , sa + gn ,
                                       abs_row_dot( L , i , x ) } );
+     if( any && ( ! std::isfinite( gn ) ) )
+      lost = true;
      if( any && std::isfinite( gn ) &&
          ( relative_violation( sa + gn + lx - u , sc2 ) > tol ) ) {
       // at the boundary point, the terms out scaled to the room B they
