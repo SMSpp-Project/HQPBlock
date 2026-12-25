@@ -2213,7 +2213,7 @@ void HQPBlock::set_slack_values( Index p , const Vec_double & v ,
                                 "size" ) );
  if( ! ( AR & HasVar ) )
   return;
- // a fixed slack keeps its value, ( 1 + rel ) w + tol for a fixed level
+ // a fixed slack keeps its value, that of fixed_slack() for a fixed level
  const auto put = []( ColVariable & var , double val ) {
   if( ! var.is_fixed() )
    var.set_value( val );

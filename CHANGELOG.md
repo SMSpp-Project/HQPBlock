@@ -195,6 +195,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- the line that `HQPSolver` writes on the log for a level whose inner Solver
+  fails is `level p status s stopped`, with the level and the status in
+  the same columns as in the line of a level solved, rather than `level p
+  stopped with status s`
+
 - the warm start of `HQPStageSolver` (`intWarmStart` 1 and 2, also
   repaired by `intWarmRepair`) is left if the objective of the level at
   its solution is above that at the starting point (by more than 1e-12

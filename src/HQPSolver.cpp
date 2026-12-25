@@ -445,8 +445,8 @@ int HQPSolver::compute( bool changedvars )
    {
     f_status = ( ( st >= kOK ) && ( st < kError ) ) ? kError : st;
     if( f_log && verb )
-     *f_log << "HQPSolver: level " << p << " stopped with status " << st
-            << std::endl;
+     *f_log << "HQPSolver: level " << std::setw( 3 ) << p << " status "
+            << std::setw( 3 ) << st << " stopped" << std::endl;
     break;
     }
    if( ( st != kOK ) && ( f_status == kOK ) )

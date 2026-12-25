@@ -136,7 +136,9 @@ namespace SMSpp_di_unipi_it
  * seconds (wall clock) spent on it and, if the Block is an HQPBlock, the
  * passes of separation [see HQPBlock::get_num_separations()] and the lazy
  * hard rows and the cuts in the model at its end, and the implied rows of
- * the terms if it separates them [see HQPBlock::has_implied()]. */
+ * the terms if it separates them [see HQPBlock::has_implied()]; the line
+ * of a level whose inner Solver fails is "level p status s stopped", p
+ * and s in the same columns as in the others. */
 
 class HQPSolver : public Solver
 {
