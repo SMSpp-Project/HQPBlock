@@ -294,6 +294,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `HQPSolver` deletes the inner `Solver` of a level it has just made when
+  its `ComputeConfig` or its `set_Block()` throws, which was leaked
+
 - `HQPStageSolver::set_Block()` gives the lock of the `HQPBlock` back
   also when generating its abstract representation throws (by the
   `BlockLock` of SMS++)

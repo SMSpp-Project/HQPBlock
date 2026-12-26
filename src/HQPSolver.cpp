@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <iomanip>
+#include <memory>
 
 #include "HQPSolver.h"
 #include "Objective.h"
@@ -576,7 +577,8 @@ Solver * HQPSolver::new_inner( Index p )
  for( Index i = 0 ; i < names.size() ; ++i ) {
   if( ! Solver::has_Solver( names[ i ] ) )
    continue;
-  auto s = Solver::new_Solver( names[ i ] );
+  // deleted if anything throws before it is returned
+  std::unique_ptr< Solver > s( Solver::new_Solver( names[ i ] ) );
   if( ( i < cfgs.size() ) && cfgs[ i ] )
    s->set_ComputeConfig( cfgs[ i ] );
   s->set_Block( f_Block );
@@ -584,7 +586,7 @@ Solver * HQPSolver::new_inner( Index p )
   // log is passed to (e.g., the inner Solver of a LagrangianDualSolver)
   if( f_log )
    s->set_log( f_log );
-  return( s );
+  return( s.release() );
   }
  return( nullptr );
  }
