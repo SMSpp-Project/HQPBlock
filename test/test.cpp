@@ -182,7 +182,11 @@
  *   merged level is no longer zero and the cascade is solved anew;
  *
  * - with instance files as arguments, only HQPStageSolver on each of them,
- *   against the solution of each level that it carries, also with the
+ *   against the solution of each level that it carries, which the code
+ *   that generated the file computed and which may be suboptimal: the
+ *   values of the levels must agree with those there up to the first one
+ *   where they differ, which must be lower (lexicographically better than
+ *   the file, which is reported), also with the
  *   residuals updated along the steps (intResUpdate 50), with each level
  *   solved from the same point with the recursion split by the subsystems
  *   (intSplit 1) and not, bit by bit where it is not split, then again,
@@ -2230,6 +2234,32 @@ static bool values_are( const std::vector< double > & val ,
  }
 
 /*--------------------------------------------------------------------------*/
+// the values of the levels against those at the solution that a file
+// carries, computed by another code and possibly suboptimal: as
+// values_are() up to the first level where they differ, which must be lower,
+// i.e., lexicographically better than the file; better counts those
+
+static bool values_not_worse( const std::vector< double > & val ,
+			      const std::vector< double > & exp , double tol ,
+			      int & better )
+{
+ if( val.size() != exp.size() )
+  return( false );
+ for( Index p = 0 ; p < val.size() ; ++p )
+  if( std::abs( val[ p ] - exp[ p ] ) > tol * std::max( 1.0 , exp[ p ] ) ) {
+   const bool ok = val[ p ] < exp[ p ];
+   std::cout << "  level " << p << " value " << val[ p ]
+	     << ( ok ? " below " : " instead of " ) << exp[ p ]
+	     << ( ok ? " of the file, lexicographically better" : "" )
+	     << std::endl;
+   if( ok )
+    ++better;
+   return( ok );
+   }
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
 
 static void test_stage_data( void )
 {
@@ -3524,7 +3554,8 @@ static void test_stage_solver( void )
 /*--------------------------------------------------------------------------*/
 // the levels of the HQPBlock of an instance file solved by HQPStageSolver,
 // against those at the solution of each level that the file carries (the
-// group HQPReference, written by the code that generated it)
+// group HQPReference, written by the code that generated it), than which
+// they must not be lexicographically worse [see values_not_worse()]
 
 // the solution of each level that the file carries, and the values of the
 // levels there
@@ -3578,8 +3609,9 @@ static void test_file( const std::string & file )
  for( int res : { 0 , 50 } ) {
   Cascade cs( *block , 1 , res );
   const auto val = cs.run();
+  int better = 0;
   CHECK( cs.status == Solver::kOK );
-  CHECK( values_are( val , ref , 1e-5 ) );
+  CHECK( values_not_worse( val , ref , 1e-5 , better ) );
   Vec x;
   block->get_x_values( x );
   double dx = 0;
@@ -3591,14 +3623,15 @@ static void test_file( const std::string & file )
 	    << ", values";
   for( Index p = 0 ; p < P ; ++p )
    std::cout << " " << val[ p ] << " (" << ref[ p ] << ")";
-  std::cout << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
+  std::cout << ( better ? ", better than the file" : "" )
+	    << ( errors == e0 ? " -> OK" : " -> KO" ) << std::endl;
 
   // solved again, each level starts from its own working set, which gives
   // its solution at once
   const int e1 = errors;
   const auto again = cs.run();
   CHECK( cs.status == Solver::kOK );
-  CHECK( values_are( again , ref , 1e-5 ) );
+  CHECK( values_not_worse( again , ref , 1e-5 , better ) );
   for( Index p = 0 ; p < P ; ++p )
    CHECK( cs.solver( p )->warm_started() );
   CHECK( cs.iter <= long( 2 * P ) );
@@ -3615,8 +3648,9 @@ static void test_file( const std::string & file )
   cs.split = 1;
   std::vector< Cascade::Twin > tw;
   const auto val = cs.run_twin( tw );
+  int better = 0;
   CHECK( cs.status == Solver::kOK );
-  CHECK( values_are( val , ref , 1e-5 ) );
+  CHECK( values_not_worse( val , ref , 1e-5 , better ) );
   std::cout << " " << nm << ", recursion split, level: split, |x - not split|"
 	    << ", iterations split (not split)";
   for( Index p = 0 ; p < tw.size() ; ++p ) {
@@ -3626,7 +3660,8 @@ static void test_file( const std::string & file )
    std::cout << " " << p << ": " << ( tw[ p ].split ? "s " : "n " )
 	     << tw[ p ].dx << " " << tw[ p ].si << " (" << tw[ p ].ti << ")";
    }
-  std::cout << ( errors == e1 ? " -> OK" : " -> KO" ) << std::endl;
+  std::cout << ( better ? ", better than the file" : "" )
+	    << ( errors == e1 ? " -> OK" : " -> KO" ) << std::endl;
   }
  delete block;
  }
@@ -3682,8 +3717,9 @@ static void test_steps( const std::string & first , const std::string & next )
     block->set_C( p , cur->get_C( p ) );
     }
    const auto val = cs.run();
+   int better = 0;
    CHECK( cs.status == Solver::kOK );
-   CHECK( values_are( val , ref , 1e-5 ) );
+   CHECK( values_not_worse( val , ref , 1e-5 , better ) );
    std::cout << ( mode ? ", " : " " ) << cs.iter;
    if( mode == 3 )
     rep = cs.iter;

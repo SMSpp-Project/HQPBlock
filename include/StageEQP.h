@@ -30,10 +30,6 @@
 /*------------------------------ INCLUDES ----------------------------------*/
 /*--------------------------------------------------------------------------*/
 
-#include <map>
-
-#include <utility>
-
 #include <vector>
 
 #include <Eigen/Dense>
@@ -199,11 +195,18 @@ namespace SMSpp_di_unipi_it
  * scale: on rows dependent but for rounding the dropped rows, and hence
  * the multipliers of dependent rows, may differ from those of the
  * recursion of all the components together, which is otherwise the same
- * but for rounding. The work matrices and the factorizations of the split
- * recursion are kept from a solve() to the next one, the latter by size,
- * so that a stage whose sizes are those of the previous solve() allocates
- * no memory, unless it needs a singular value decomposition or \f$ Z \f$
- * is singular. */
+ * but for rounding. The split recursion keeps all its storage (the work
+ * matrices, the factorizations, done in place, the blocks of the stages and
+ * the data of the chains) from a solve() to the next one, and the storage
+ * only grows: given the bounds of the rows of the stages [see
+ * set_row_bounds()], the first solve() after set_split() or
+ * set_row_bounds() sizes it for all the working sets within them, so that
+ * the next ones allocate no memory, unless a stage needs a singular value
+ * decomposition or \f$ Z \f$ is singular; without the bounds, a solve()
+ * allocates only where a size grows beyond those of the previous ones. The
+ * multipliers mu[ k ] of each stage with a bound are taken from vectors of
+ * each size up to it, kept by the stage and exchanged with mu[ k ] when its
+ * rows change, so that they are not allocated either. */
 
 class StageEQP
 {
@@ -252,6 +255,20 @@ class StageEQP
 
  void set_split( Index joint , std::vector< std::vector< Index > > gx ,
 		 std::vector< std::vector< Index > > gu );
+
+ /// gives the bounds of the rows of the stages, which size the storage
+ /** Gives the bounds of the rows of the stages for the next solves:
+  * rows[ k ] for all the rows of \f$ G_k \f$, and grows[ k ][ b ] (if
+  * grows[ k ] has an entry b) for those whose entries are on the group b
+  * only, those with no entry being of the group 0. The first solve() of
+  * the split recursion after them sizes its storage so that the next ones
+  * allocate no memory while the rows are within the bounds [see the
+  * general notes]; the bounds never change the results, and rows beyond
+  * them only make the storage grow. If rows and grows are those already
+  * given nothing changes. */
+
+ void set_row_bounds( std::vector< Index > rows ,
+		      std::vector< std::vector< Index > > grows );
 
  /// the recursion of all the components together, as before set_split()
 
@@ -315,15 +332,87 @@ class StageEQP
   Index to_go = 0;       ///< the rows of its constraint-to-go
   };
 
+ /// a dense matrix, or a vector, whose storage only grows
+ struct Buf
+ {
+  /// the storage, aligned as that of Eigen
+  std::vector< double , Eigen::aligned_allocator< double > > b;
+  Index nr = 0;  ///< the rows
+  Index nc = 0;  ///< the columns
+
+  /// the storage for n entries, kept
+  void reserve( Index n ) {
+   if( b.size() < std::size_t( n ) )
+    b.resize( n );
+   }
+
+  /// the matrix of the given size
+  Eigen::Map< Mat > set( Index rows , Index cols ) {
+   reserve( rows * cols );
+   nr = rows;
+   nc = cols;
+   return( map() );
+   }
+
+  /// the matrix
+  Eigen::Map< Mat > map( void ) {
+   return( Eigen::Map< Mat >( b.data() , nr , nc ) );
+   }
+
+  /// the matrix
+  [[nodiscard]] Eigen::Map< const Mat > map( void ) const {
+   return( Eigen::Map< const Mat >( b.data() , nr , nc ) );
+   }
+
+  /// the vector of all the entries
+  [[nodiscard]] Eigen::Map< const Vec > vec( void ) const {
+   return( Eigen::Map< const Vec >( b.data() , nr * nc ) );
+   }
+
+  [[nodiscard]] Index rows( void ) const { return( nr ); }  ///< the rows
+  [[nodiscard]] Index cols( void ) const { return( nc ); }  ///< the columns
+  };
+
+ /// what the split recursion keeps of each stage, as Stage
+ /** As Stage, the blocks whose sizes depend on the rows in storage that
+  * only grows. */
+ struct SplitStage
+ {
+  Mat K;          ///< the feedback
+  Vec k;          ///< the feedforward
+  Mat Quu , Qux;  ///< the Hessian blocks of the stage
+  Vec qu;         ///< the gradient block in u
+  Buf U;          ///< the orthogonal factor U of the decomposition of C_u
+  Mat V;          ///< its orthogonal factor V
+  Buf sigma;      ///< its non-zero singular values (lkind 0)
+  Buf L;          ///< its triangular factor (lkind 1 upper, 2 lower)
+  Index rk = 0;   ///< its rank
+  char lkind = 0;  ///< 0 SVD, 1 or 2 QR
+  Buf T;          ///< the independent rows of U_2^T C_x
+  Index m = 0;    ///< the number of rows of the stage
+
+  // what the stage passes to the previous one, and its counts
+  Mat P;                 ///< the cost-to-go
+  Buf Gam;               ///< the constraint-to-go
+  Vec p;                 ///< the vector of the cost-to-go
+  Buf gam;               ///< the vector of the constraint-to-go
+  double incons = 0;     ///< the inconsistency of its dropped rows
+  Index dropped = 0;     ///< its dependent rows dropped
+  Index to_go = 0;       ///< the rows of its constraint-to-go
+  };
+
  /// the data and the recursion of a group over the stages J .. N
  struct Chain
  {
   /// the place of its components of x_k, u_k and of its rows in the stage
   std::vector< std::vector< Index > > ix , iu , ir;
-  std::vector< Mat > A , B , Q , S , R , G , H;  ///< its matrices
-  std::vector< Vec > c , q , r , g;              ///< its vectors
-  std::vector< Vec > x , u , mu;  ///< its solution and multipliers
-  std::vector< Stage > st;    ///< its stages, and that of x_0 if J == 0
+  std::vector< Mat > A , B , Q , S , R;  ///< its matrices
+  std::vector< Buf > G , H;              ///< its matrices of the rows
+  std::vector< Vec > c , q , r;          ///< its vectors
+  std::vector< Buf > g;                  ///< its vectors of the rows
+  std::vector< Vec > x , u;   ///< its solution
+  std::vector< Buf > mu;      ///< its multipliers
+  std::vector< SplitStage > st;  ///< its stages, and that of x_0 if J == 0
   std::vector< char > dirty;  ///< its stages whose data have changed
   };
 
@@ -336,38 +425,58 @@ class StageEQP
  /// writes the data of stage k into the chains, false if not separable
  bool split_stage( Index k , bool all );
 
+ /// sizes the storage of the split recursion for the bounds of the rows
+ void split_reserve( void );
+
  /// one step of the split recursion, from the packed data of the stage
- void split_step( Stage & st , const Eigen::Ref< const Mat > & Qx ,
+ void split_step( SplitStage & st , const Eigen::Ref< const Mat > & Qx ,
 		  const Eigen::Ref< const Mat > & Quu ,
 		  const Eigen::Ref< const Mat > & Qq ,
 		  const Eigen::Ref< const Mat > & Ce ,
 		  const Eigen::Ref< const Mat > & Cu , double tol );
 
- /// the backward recursion of a chain, or of the joint stages
- void split_backward( Stage * st , Index n , Index top , const Mat * A ,
+ /// the backward recursion of a chain (with its rows in Gb, Hb and gb), or
+ /// of the joint stages (with Gb, Hb and gb null)
+ void split_backward( SplitStage * st , Index n , Index top , const Mat * A ,
 		      const Mat * B , const Vec * c , const Mat * Q ,
 		      const Vec * q , const Mat * S , const Mat * R ,
 		      const Vec * r , const Mat * G , const Mat * H ,
-		      const Vec * g , bool last , double tol );
+		      const Vec * g , const Buf * Gb , const Buf * Hb ,
+		      const Buf * gb , bool last , double tol );
 
  /// the x_0 step of a chain, or of the joint stages, after stage 0
- void split_x0( Stage & s0 , Stage & sx , double tol );
+ void split_x0( SplitStage & s0 , SplitStage & sx , double tol );
 
  /// the decomposition of M into U, and V, L, ... into st if given; its rank
  Index split_reveal( const Eigen::Ref< const Mat > & M , double tol ,
-		     double scale , Eigen::Ref< Mat > U , Stage * st );
+		     double scale , Eigen::Ref< Mat > U , SplitStage * st );
+
+ /// U = Q of the Householder vectors in the columns of F, with coefficients
+ /// hc, as Eigen::HouseholderSequence::evalTo(), in the work matrices
+ void split_house_q( Eigen::Ref< Mat > U , const Eigen::Ref< const Mat > & F ,
+		     const Eigen::Ref< const Vec > & hc );
+
+ /// mat -= V T V^T mat, the block of Householder vectors V, as
+ /// Eigen::internal::apply_block_householder_on_the_left()
+ void split_block_left( Eigen::Ref< Mat > mat ,
+			const Eigen::Ref< const Mat > & V ,
+			const Eigen::Ref< const Vec > & hc , bool forward );
 
  /// the multipliers pi of the rows of a stage, in a work matrix
- Eigen::Map< Mat > split_mult( const Stage & st ,
+ Eigen::Map< Mat > split_mult( const SplitStage & st ,
 			       const Eigen::Ref< const Vec > & xk ,
 			       const Eigen::Ref< const Vec > & uk ,
 			       const Eigen::Ref< const Vec > & nu );
+
+ /// mu[ k ] of size m, from the vectors kept by stage k if it can
+ void mu_resize( Index k , Index m );
 
  /// the work matrices of the split recursion
  enum work_matrix { kAc = 0 , kPAb , kPB , kQx , kQuu , kQq , kCe , kCu ,
 		    kW , kKK , kM2e , kU2 , kGG , kE2 , kH , kQV , kZ , kY ,
 		    kPP , kRi , kHw , kXt , kZq , kTn , kPi , kGu , kWv ,
-		    kNu , kNu1 };
+		    kNu , kNu1 , kF , kHc , kTmp , kNrmU , kNrmD , kHc2 ,
+		    kTf , kTb , kTb2 , kLast };
 
  /// the work matrix i, of the given size, kept from a solve() to the next
  Eigen::Map< Mat > work( int i , Index rows , Index cols );
@@ -385,20 +494,21 @@ class StageEQP
  std::vector< std::vector< Index > > v_gu;  ///< the group of each u_k
  bool f_split_ok = false;          ///< the chains are those of the data
  std::vector< Chain > v_ch;        ///< one for each group
- std::vector< Stage > v_jst;       ///< the joint stages, J, x_0
+ std::vector< SplitStage > v_jst;  ///< the joint stages, J, x_0
  std::vector< char > v_jdirty;     ///< the joint stages touched
- std::vector< Vec > v_nu;          ///< the multipliers of each chain's Gamma
+ std::vector< Buf > v_nu;          ///< the multipliers of each chain's Gamma
  std::vector< char > v_ran;        ///< the chains recomputed by solve()
 
- /// the work storage, aligned as that of Eigen
- std::vector< std::vector< double , Eigen::aligned_allocator< double > > >
-  v_work;
+ std::vector< Index > v_rb;                 ///< the bound of the rows
+ std::vector< std::vector< Index > > v_grb;  ///< and of those of a group
+ bool f_reserved = false;  ///< the storage is sized for the bounds
+ /// the vectors of each size that each stage keeps for mu[ k ]
+ std::vector< std::vector< Vec > > v_mu_spare;
+
+ std::vector< Buf > v_work;  ///< the work storage
+ std::vector< int > v_perm;  ///< the column permutation of a QR
+ std::vector< int > v_tr;    ///< its transpositions
  Vec f_none;  ///< an empty vector
- using Shape = std::pair< Index , Index >;  ///< the size of a matrix
- /// the factorizations of the split recursion, by size
- std::map< Shape , Eigen::ColPivHouseholderQR< Mat > > m_cpqr;
- std::map< Shape , Eigen::HouseholderQR< Mat > > m_hqr;
- std::map< Index , Eigen::LLT< Mat > > m_llt;
  };
 
 /*--------------------------------------------------------------------------*/

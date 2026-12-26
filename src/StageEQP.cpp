@@ -33,6 +33,8 @@
 
 #include <string>
 
+#include <utility>
+
 #include "StageEQP.h"
 
 /*--------------------------------------------------------------------------*/
@@ -238,6 +240,29 @@ bool put_entries( Vec & d , const Vec & v , const std::vector< Index > & ri )
   if( chg || ( ! same_bits( d( a ) , v( ri[ a ] ) ) ) ) {
    d( a ) = v( ri[ a ] );
    chg = true;
+   }
+ return( chg );
+ }
+
+/*--------------------------------------------------------------------------*/
+// D, a matrix whose storage only grows, becomes the block of M of the rows
+// ri and the columns *ci, or the entries ri of M if ci is nullptr; true if
+// it has changed, bit by bit
+
+template< class Buf , class Dense >
+bool put_rows( Buf & D , const Dense & M , const std::vector< Index > & ri ,
+	       const std::vector< Index > * ci )
+{
+ const Index nc = ci ? ci->size() : 1;
+ bool chg = ( std::size_t( D.rows() ) != ri.size() ) || ( D.cols() != nc );
+ auto Dm = D.set( ri.size() , nc );
+ for( Index b = 0 ; b < nc ; ++b )
+  for( Index a = 0 ; a < ri.size() ; ++a ) {
+   const double v = ci ? M( ri[ a ] , ( *ci )[ b ] ) : M( ri[ a ] );
+   if( chg || ( ! same_bits( Dm( a , b ) , v ) ) ) {
+    Dm( a , b ) = v;
+    chg = true;
+    }
    }
  return( chg );
  }
@@ -640,6 +665,18 @@ void StageEQP::set_split( Index joint ,
 
 /*--------------------------------------------------------------------------*/
 
+void StageEQP::set_row_bounds( std::vector< Index > rows ,
+			       std::vector< std::vector< Index > > grows )
+{
+ if( ( rows == v_rb ) && ( grows == v_grb ) )
+  return;
+ v_rb = std::move( rows );
+ v_grb = std::move( grows );
+ f_reserved = false;
+ }
+
+/*--------------------------------------------------------------------------*/
+
 void StageEQP::clear_split( void )
 {
  f_joint = f_ng = f_nd = 0;
@@ -647,32 +684,206 @@ void StageEQP::clear_split( void )
  v_gu.clear();
  v_ch.clear();
  v_jst.clear();
+ v_rb.clear();
+ v_grb.clear();
+ v_mu_spare.clear();
  f_split_ok = false;
+ f_reserved = false;
  }
 
 /*--------------------------------------------------------------------------*/
 
 Eigen::Map< StageEQP::Mat > StageEQP::work( int i , Index rows , Index cols )
 {
- if( v_work.size() <= std::size_t( kNu1 ) )
-  v_work.resize( kNu1 + 1 );
- auto & b = v_work[ i ];
- const std::size_t n = std::size_t( rows ) * cols;
- if( b.size() < n )
-  b.resize( n );
- return( Eigen::Map< Mat >( b.data() , rows , cols ) );
+ if( v_work.size() < std::size_t( kLast ) )
+  v_work.resize( kLast );
+ return( v_work[ i ].set( rows , cols ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void StageEQP::split_reserve( void )
+{
+ const Index N = num_stages() , J = f_joint , n = N - J;
+ auto rb = [ & ]( Index k ) {
+  return( std::max( k < v_rb.size() ? v_rb[ k ] : Index( 0 ) ,
+		    Index( G[ k ].rows() ) ) );
+  };
+ auto grb = [ & ]( Index k , Index b , Index now ) {
+  return( std::max( ( k < v_grb.size() ) && ( b < v_grb[ k ].size() ) ?
+		    v_grb[ k ][ b ] : Index( 0 ) , now ) );
+  };
+
+ // the storage of a step on mr rows, nu inputs, nx states and nx1 next
+ // ones, and the largest of them
+ Index mm = 0 , mi = 0 , mx = 0;
+ auto stage = [ & ]( SplitStage & st , Index mr , Index nu , Index nx ,
+		     Index nx1 ) {
+  st.U.reserve( mr * mr );
+  st.sigma.reserve( std::min( mr , nu ) );
+  st.L.reserve( nu * nu );
+  st.T.reserve( nx * mr );
+  st.Gam.reserve( nx * nx );
+  st.gam.reserve( nx );
+  mm = std::max( mm , mr );
+  mi = std::max( mi , nu );
+  mx = std::max( { mx , nx , nx1 } );
+  };
+
+ // the chains: the rows of a stage of a group are within its bound, and
+ // the constraint-to-go of the next stage has at most its states as rows
+ for( Index b = 0 ; b < f_ng ; ++b ) {
+  auto & ch = v_ch[ b ];
+  for( Index j = 0 ; j <= n ; ++j ) {
+   const Index k = J + j , nx = ch.ix[ j ].size();
+   const Index nu = j < n ? ch.iu[ j ].size() : 0;
+   const Index nx1 = j < n ? ch.ix[ j + 1 ].size() : 0;
+   const Index r = grb( k , b , ch.ir[ j ].size() );
+   ch.ir[ j ].reserve( r );
+   ch.G[ j ].reserve( r * nx );
+   ch.H[ j ].reserve( r * nu );
+   ch.g[ j ].reserve( r );
+   ch.mu[ j ].reserve( r );
+   stage( ch.st[ j ] , r + nx1 , nu , nx , nx1 );
+   }
+  const Index n0 = ch.ix[ 0 ].size();
+  if( ! J )
+   stage( ch.st[ n + 1 ] , n0 , n0 , 0 , 0 );
+  v_nu[ b ].reserve( n0 );
+  }
+
+ // the joint stages, J and x_0
+ if( J ) {
+  for( Index k = 0 ; k < J ; ++k )
+   stage( v_jst[ k ] , rb( k ) + Q[ k + 1 ].rows() , R[ k ].rows() ,
+	  Q[ k ].rows() , Q[ k + 1 ].rows() );
+  const Index nI = Q[ J ].rows() , n0 = Q[ 0 ].rows();
+  v_jst[ J ].Gam.reserve( nI * nI );
+  v_jst[ J ].gam.reserve( nI );
+  stage( v_jst[ J + 1 ] , n0 , n0 , 0 , 0 );
+  }
+
+ // the work matrices, for the largest step [see split_step()]
+ const Index a = std::max( mi , mx ) , mw = std::max( mm , a );
+ if( v_work.size() < std::size_t( kLast ) )
+  v_work.resize( kLast );
+ const std::pair< int , Index > ws[] = {
+  { kAc , mx * ( mx + 1 ) } , { kPAb , mx * ( mx + 1 ) } , { kPB , mx * mi } ,
+  { kQx , mx * ( mx + 1 ) } , { kQuu , mi * mi } , { kQq , mi * ( mx + 1 ) } ,
+  { kCe , mm * ( mx + 1 ) } , { kCu , mm * a } , { kW , mi * ( mx + 1 ) } ,
+  { kKK , mi * ( mx + 1 ) } , { kM2e , mm * ( mx + 1 ) } , { kU2 , mm * mm } ,
+  { kGG , mx * ( mx + 1 ) } , { kE2 , mm } , { kH , mi * ( mx + 1 ) } ,
+  { kQV , mi * mi } , { kZ , mi * mi } , { kY , mi * ( mx + 1 ) } ,
+  { kPP , mx * ( mx + 1 ) } , { kRi , a * a } , { kHw , mw } ,
+  { kXt , mi * mi } , { kZq , mi * mi } , { kTn , mm } , { kPi , mm } ,
+  { kGu , mi } , { kWv , mi } , { kNu , mm } , { kNu1 , mm } ,
+  { kF , mm * a } , { kHc , a } , { kTmp , a } , { kNrmU , a } ,
+  { kNrmD , a } , { kHc2 , mi } , { kTf , 48 * 48 } , { kTb , 48 * mw } ,
+  { kTb2 , 48 * mw } };
+ for( const auto & w : ws )
+  v_work[ w.first ].reserve( w.second );
+ v_perm.reserve( a );
+ v_tr.reserve( a );
+
+ // the vectors that each stage keeps for mu[ k ], of each size up to its
+ // bound but that of mu[ k ], which has none
+ mu.resize( N + 1 );
+ v_mu_spare.resize( N + 1 );
+ for( Index k = 0 ; k <= N ; ++k ) {
+  auto & sp = v_mu_spare[ k ];
+  const Index cap = rb( k );
+  sp.resize( cap + 1 );
+  for( Index t = 0 ; t <= cap ; ++t ) {
+   const Index want = ( t == Index( mu[ k ].size() ) ) ? 0 : t;
+   if( Index( sp[ t ].size() ) != want )
+    sp[ t ].resize( want );
+   }
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void StageEQP::mu_resize( Index k , Index m )
+{
+ const Index s = mu[ k ].size();
+ if( s == m )
+  return;
+ if( k < v_mu_spare.size() ) {
+  auto & sp = v_mu_spare[ k ];
+  if( ( m < sp.size() ) && ( Index( sp[ m ].size() ) == m ) ) {
+   std::swap( mu[ k ] , sp[ m ] );
+   if( ( s < sp.size() ) && ( ! sp[ s ].size() ) )
+    std::swap( sp[ m ] , sp[ s ] );
+   else
+    sp[ m ] = Vec();
+   return;
+   }
+  }
+ mu[ k ].resize( m );
+ }
+
+/*--------------------------------------------------------------------------*/
+// as Eigen::internal::apply_block_householder_on_the_left(), on the work
+// matrices: the same operations, bit by bit
+
+void StageEQP::split_block_left( Eigen::Ref< Mat > mat ,
+				 const Eigen::Ref< const Mat > & V ,
+				 const Eigen::Ref< const Vec > & hc ,
+				 bool forward )
+{
+ using RMat =
+   Eigen::Matrix< double , Eigen::Dynamic , Eigen::Dynamic , Eigen::RowMajor >;
+ const Index nb = V.cols() , nc = mat.cols();
+ Eigen::Map< RMat > T( work( kTf , nb , nb ).data() , nb , nb );
+ Eigen::internal::make_block_householder_triangular_factor( T , V , hc );
+ const Eigen::TriangularView< const Eigen::Ref< const Mat > ,
+			      Eigen::UnitLower > Vt( V );
+ auto tmp = work( kTb , nb , nc );
+ tmp.noalias() = Vt.adjoint() * mat;
+ auto tmp2 = work( kTb2 , nb , nc );
+ if( forward )
+  tmp2.noalias() = T.triangularView< Eigen::Upper >() * tmp;
+ else
+  tmp2.noalias() = T.triangularView< Eigen::Upper >().adjoint() * tmp;
+ mat.noalias() -= Vt * tmp2;
+ }
+
+/*--------------------------------------------------------------------------*/
+// as Eigen::HouseholderSequence::evalTo(), by blocks of the reflectors as
+// applyThisOnTheLeft() if they are more than 48
+
+void StageEQP::split_house_q( Eigen::Ref< Mat > U ,
+			      const Eigen::Ref< const Mat > & F ,
+			      const Eigen::Ref< const Vec > & hc )
+{
+ const Index len = hc.size() , m = F.rows();
+ auto hw = work( kHw , m , 1 );
+ if( len <= 48 ) {
+  Eigen::HouseholderSequence< Eigen::Ref< const Mat > ,
+			      Eigen::Ref< const Vec > > hs( F , hc );
+  hs.evalTo( U , hw );
+  return;
+  }
+ U.setIdentity( m , m );
+ const Index bsz = len < 96 ? ( len + 1 ) / 2 : 48;
+ for( Index i = 0 ; i < len ; i += bsz ) {
+  const Index end = len - i , k = end > bsz ? end - bsz : 0;
+  split_block_left( U.block( k , k , m - k , m - k ) ,
+		    F.block( k , k , m - k , end - k ) ,
+		    hc.segment( k , end - k ) , true );
+  }
  }
 
 /*--------------------------------------------------------------------------*/
 
 Block::Index StageEQP::split_reveal( const Eigen::Ref< const Mat > & M ,
 				     double tol , double scale ,
-				     Eigen::Ref< Mat > U , Stage * st )
+				     Eigen::Ref< Mat > U , SplitStage * st )
 {
  const Index m = M.rows() , n = M.cols();
  if( st ) {
   st->lkind = 0;
-  st->sigma.resize( 0 );
+  st->sigma.set( 0 , 1 );
   }
  if( ( ! m ) || ( ! n ) ) {
   U.setIdentity();
@@ -681,17 +892,59 @@ Block::Index StageEQP::split_reveal( const Eigen::Ref< const Mat > & M ,
   return( 0 );
   }
 
- // as rank_qr(), on the factorization of this size kept from before
+ // as rank_qr(), on the QR factorization with column pivoting done as
+ // Eigen::ColPivHouseholderQR::computeInPlace(), in the work matrices
  if( use_qr ) {
   ++n_qr;
-  auto it = m_cpqr.find( Shape( m , n ) );
-  if( it == m_cpqr.end() )
-   it = m_cpqr.emplace( Shape( m , n ) ,
-			Eigen::ColPivHouseholderQR< Mat >( m , n ) ).first;
-  auto & qr = it->second;
-  qr.compute( M );
-  const Mat & F = qr.matrixQR();
   const Index mn = std::min( m , n );
+  auto F = work( kF , m , n );
+  F = M;
+  Eigen::Map< Vec > hc( work( kHc , mn , 1 ).data() , mn );
+  Eigen::Map< Eigen::RowVectorXd > nu( work( kNrmU , 1 , n ).data() , n );
+  Eigen::Map< Eigen::RowVectorXd > nd( work( kNrmD , 1 , n ).data() , n );
+  double * const tmp = work( kTmp , n , 1 ).data();
+  v_tr.resize( n );
+  for( Index k = 0 ; k < n ; ++k ) {
+   nd( k ) = F.col( k ).norm();
+   nu( k ) = nd( k );
+   }
+  const double ndt = std::sqrt( std::numeric_limits< double >::epsilon() );
+  for( Index k = 0 ; k < mn ; ++k ) {
+   Index big;
+   nu.tail( n - k ).maxCoeff( &big );
+   big += k;
+   v_tr[ k ] = int( big );
+   if( k != big ) {
+    F.col( k ).swap( F.col( big ) );
+    std::swap( nu( k ) , nu( big ) );
+    std::swap( nd( k ) , nd( big ) );
+    }
+   double beta;
+   F.col( k ).tail( m - k ).makeHouseholderInPlace( hc( k ) , beta );
+   F( k , k ) = beta;
+   F.bottomRightCorner( m - k , n - k - 1 )
+     .applyHouseholderOnTheLeft( F.col( k ).tail( m - k - 1 ) , hc( k ) ,
+				 tmp + k + 1 );
+   for( Index j = k + 1 ; j < n ; ++j )
+    if( nu( j ) != 0 ) {
+     double t = std::abs( F( k , j ) ) / nu( j );
+     t = ( 1 + t ) * ( 1 - t );
+     t = t < 0 ? 0 : t;
+     const double t2 = t * Eigen::numext::abs2( nu( j ) / nd( j ) );
+     if( t2 <= ndt ) {
+      nd( j ) = F.col( j ).tail( m - k - 1 ).norm();
+      nu( j ) = nd( j );
+      }
+     else
+      nu( j ) *= std::sqrt( t );
+     }
+   }
+  v_perm.resize( n );
+  for( Index j = 0 ; j < n ; ++j )
+   v_perm[ j ] = int( j );
+  for( Index k = 0 ; k < mn ; ++k )
+   std::swap( v_perm[ k ] , v_perm[ v_tr[ k ] ] );
+
   const double t = rank_tol( tol , m , n );
   const double lo = t * std::max( std::abs( F( 0 , 0 ) ) , scale );
   const double hi = t * std::max( M.norm() , scale );
@@ -711,40 +964,45 @@ Block::Index StageEQP::split_reveal( const Eigen::Ref< const Mat > & M ,
    ok = ( 1 / Ri.norm() > hi );
    }
   if( ok ) {
-   auto hw = work( kHw , m , 1 );
-   qr.householderQ().evalTo( U , hw );
+   split_house_q( U , F , hc );
    if( ! st )
     return( r );
-   const auto & perm = qr.colsPermutation().indices();
    if( ( r == n ) || ( ! r ) ) {
     st->V.setZero( n , n );
     for( Index j = 0 ; j < n ; ++j )
-     st->V( perm( j ) , j ) = 1;
+     st->V( v_perm[ j ] , j ) = 1;
     if( r )
-     st->L = F.topLeftCorner( r , r ).triangularView< Eigen::Upper >();
+     st->L.set( r , r ) =
+       F.topLeftCorner( r , r ).triangularView< Eigen::Upper >();
     st->lkind = 1;
     return( r );
     }
-   // ( R_11 , R_12 )^T = Z ( S ; 0 ), so that M = U_1 S^T ( Pi Z_1 )^T
+   // ( R_11 , R_12 )^T = Z ( S ; 0 ), so that M = U_1 S^T ( Pi Z_1 )^T,
+   // by the QR factorization of Eigen::HouseholderQR::computeInPlace()
    auto Xt = work( kXt , n , r );
    Xt.setZero();
    for( Index i = 0 ; i < r ; ++i )
     for( Index j = i ; j < n ; ++j )
      Xt( j , i ) = F( i , j );
-   auto jt = m_hqr.find( Shape( n , r ) );
-   if( jt == m_hqr.end() )
-    jt = m_hqr.emplace( Shape( n , r ) ,
-			Eigen::HouseholderQR< Mat >( n , r ) ).first;
-   auto & hz = jt->second;
-   hz.compute( Xt );
+   Eigen::Map< Vec > hz( work( kHc2 , r , 1 ).data() , r );
+   double * const tz = work( kTmp , r , 1 ).data();
+   const Index bsz = std::min( Index( 48 ) , r );
+   for( Index k = 0 ; k < r ; k += bsz ) {
+    const Index bs = std::min( r - k , bsz ) , tc = r - k - bs;
+    auto A11_21 = Xt.block( k , k , n - k , bs );
+    auto hs = hz.segment( k , bs );
+    Eigen::internal::householder_qr_inplace_unblocked( A11_21 , hs , tz );
+    if( tc )
+     split_block_left( Xt.block( k , k + bs , n - k , tc ) , A11_21 , hs ,
+		       false );
+    }
    auto Zq = work( kZq , n , n );
-   auto hz_w = work( kHw , n , 1 );
-   hz.householderQ().evalTo( Zq , hz_w );
+   split_house_q( Zq , Xt , hz );
    st->V.resize( n , n );
    for( Index i = 0 ; i < n ; ++i )
-    st->V.row( perm( i ) ) = Zq.row( i );
-   st->L = hz.matrixQR().topRows( r ).triangularView< Eigen::Upper >()
-	     .transpose();
+    st->V.row( v_perm[ i ] ) = Zq.row( i );
+   st->L.set( r , r ) = Xt.topRows( r ).triangularView< Eigen::Upper >()
+			  .transpose();
    st->lkind = 2;
    return( r );
    }
@@ -762,7 +1020,7 @@ Block::Index StageEQP::split_reveal( const Eigen::Ref< const Mat > & M ,
    ++rank;
  if( st ) {
   st->V = svd.matrixV();
-  st->sigma = s.head( rank );
+  st->sigma.set( rank , 1 ) = s.head( rank );
   }
  return( rank );
  }
@@ -771,7 +1029,8 @@ Block::Index StageEQP::split_reveal( const Eigen::Ref< const Mat > & M ,
 // the step of solve_stacked() on the packed data Qx = ( Q_xx , q_x ), Quu,
 // Qq = ( Q_ux , q_u ), Ce = ( C_x , e ) and Cu, in the work matrices
 
-void StageEQP::split_step( Stage & st , const Eigen::Ref< const Mat > & Qx ,
+void StageEQP::split_step( SplitStage & st ,
+			   const Eigen::Ref< const Mat > & Qx ,
 			   const Eigen::Ref< const Mat > & Quu ,
 			   const Eigen::Ref< const Mat > & Qq ,
 			   const Eigen::Ref< const Mat > & Ce ,
@@ -785,11 +1044,11 @@ void StageEQP::split_step( Stage & st , const Eigen::Ref< const Mat > & Qx ,
   scale = Ce.leftCols( nx ).lpNorm< Eigen::Infinity >();
  if( Cu.size() )
   scale = std::max( scale , Cu.lpNorm< Eigen::Infinity >() );
- st.U.resize( m , m );
- const Index rk = split_reveal( Cu , tol , scale , st.U , &st );
+ auto U = st.U.set( m , m );
+ const Index rk = split_reveal( Cu , tol , scale , U , &st );
  st.rk = rk;
- const auto U1 = st.U.leftCols( rk );
- const auto U2 = st.U.rightCols( m - rk );
+ const auto U1 = U.leftCols( rk );
+ const auto U2 = U.rightCols( m - rk );
  const auto V1 = st.V.leftCols( rk );
  const auto V2 = st.V.rightCols( nu - rk );
 
@@ -797,14 +1056,16 @@ void StageEQP::split_step( Stage & st , const Eigen::Ref< const Mat > & Qx ,
  auto W = work( kW , rk , nx + 1 );
  W.noalias() = U1.transpose() * Ce;
  if( rk ) {
-  if( ! st.lkind )
+  if( ! st.lkind ) {
+   const auto sg = st.sigma.vec();
    for( Index i = 0 ; i < rk ; ++i )
-    W.row( i ) *= 1 / st.sigma( i );
+    W.row( i ) *= 1 / sg( i );
+   }
   else
    if( st.lkind == 1 )
-    st.L.triangularView< Eigen::Upper >().solveInPlace( W );
+    st.L.map().triangularView< Eigen::Upper >().solveInPlace( W );
    else
-    st.L.triangularView< Eigen::Lower >().solveInPlace( W );
+    st.L.map().triangularView< Eigen::Lower >().solveInPlace( W );
   }
  auto KK = work( kKK , nu , nx + 1 );
  KK.noalias() = V1 * W;
@@ -817,11 +1078,12 @@ void StageEQP::split_step( Stage & st , const Eigen::Ref< const Mat > & Qx ,
  auto U2d = work( kU2 , m2 , m2 );
  const Index r2 = split_reveal( M2e.leftCols( nx ) , tol , scale , U2d ,
 				nullptr );
- st.T = U2d.leftCols( r2 ).transpose();
+ auto T = st.T.set( r2 , m2 );
+ T = U2d.leftCols( r2 ).transpose();
  auto GG = work( kGG , r2 , nx + 1 );
- GG.noalias() = st.T * M2e;
- st.Gam = GG.leftCols( nx );
- st.gam = GG.col( nx );
+ GG.noalias() = T * M2e;
+ st.Gam.set( r2 , nx ) = GG.leftCols( nx );
+ st.gam.set( r2 , 1 ) = GG.col( nx );
  if( r2 < m2 ) {
   auto E2 = work( kE2 , m2 - r2 , 1 );
   E2.noalias() = U2d.rightCols( m2 - r2 ).transpose() * M2e.col( nx );
@@ -830,7 +1092,8 @@ void StageEQP::split_step( Stage & st , const Eigen::Ref< const Mat > & Qx ,
  st.dropped = m2 - r2;
  st.to_go = r2;
 
- // minimization over zeta, with H = Q_uu ( K , k ) + ( Q_ux , q_u )
+ // minimization over zeta, with H = Q_uu ( K , k ) + ( Q_ux , q_u ); Z by
+ // the Cholesky factorization of Eigen::LLT, done in place
  auto Hq = work( kH , nu , nx + 1 );
  Hq = Qq;
  Hq.noalias() += Quu * KK;
@@ -842,14 +1105,13 @@ void StageEQP::split_step( Stage & st , const Eigen::Ref< const Mat > & Qx ,
   Z.noalias() = V2.transpose() * QV;
   auto X = work( kY , nz , nx + 1 );
   X.noalias() = V2.transpose() * Hq;
-  auto it = m_llt.find( nz );
-  if( it == m_llt.end() )
-   it = m_llt.emplace( nz , Eigen::LLT< Mat >( nz ) ).first;
-  auto & llt = it->second;
-  llt.compute( Z );
-  if( llt.info() == Eigen::Success )
-   llt.solveInPlace( X );
+  if( Eigen::internal::llt_inplace< double , Eigen::Lower >::blocked( Z )
+      == -1 ) {
+   Z.triangularView< Eigen::Lower >().solveInPlace( X );
+   Z.transpose().triangularView< Eigen::Upper >().solveInPlace( X );
+   }
   else {  // the solution of minimum norm, which is rare
+   Z.noalias() = V2.transpose() * QV;
    Eigen::CompleteOrthogonalDecomposition< Mat > cod( Z );
    const Mat Xs = cod.solve( Mat( X ) );
    X = Xs;
@@ -878,30 +1140,47 @@ void StageEQP::split_step( Stage & st , const Eigen::Ref< const Mat > & Qx ,
 // the stages from top down to 0 of a chain of n stages (its stage n being
 // the last one, if last) or of the joint stages (stage n being given)
 
-void StageEQP::split_backward( Stage * st , Index n , Index top ,
+void StageEQP::split_backward( SplitStage * st , Index n , Index top ,
 			       const Mat * A , const Mat * B , const Vec * c ,
 			       const Mat * Q , const Vec * q , const Mat * S ,
 			       const Mat * R , const Vec * r , const Mat * G ,
-			       const Mat * H , const Vec * g , bool last ,
+			       const Mat * H , const Vec * g , const Buf * Gb ,
+			       const Buf * Hb , const Buf * gb , bool last ,
 			       double tol )
 {
+ // the rows of stage k, in the chain or in the data
+ auto Gk = [ & ]( Index k ) {
+  return( Gb ? Gb[ k ].map() :
+	       Eigen::Map< const Mat >( G[ k ].data() , G[ k ].rows() ,
+					G[ k ].cols() ) );
+  };
+ auto Hk = [ & ]( Index k ) {
+  return( Hb ? Hb[ k ].map() :
+	       Eigen::Map< const Mat >( H[ k ].data() , H[ k ].rows() ,
+					H[ k ].cols() ) );
+  };
+ auto gk = [ & ]( Index k ) {
+  return( gb ? gb[ k ].vec() :
+	       Eigen::Map< const Vec >( g[ k ].data() , g[ k ].size() ) );
+  };
+
  if( last && ( top == n ) ) {
-  const Index nx = Q[ n ].rows() , m = G[ n ].rows();
+  const Index nx = Q[ n ].rows() , m = Gk( n ).rows();
   auto Qx = work( kQx , nx , nx + 1 );
   Qx.leftCols( nx ) = Q[ n ];
   Qx.col( nx ) = q[ n ];
   auto Ce = work( kCe , m , nx + 1 );
-  Ce.leftCols( nx ) = G[ n ];
-  Ce.col( nx ) = g[ n ];
+  Ce.leftCols( nx ) = Gk( n );
+  Ce.col( nx ) = gk( n );
   st[ n ].m = m;
   split_step( st[ n ] , Qx , work( kQuu , 0 , 0 ) , work( kQq , 0 , nx + 1 ) ,
 	      Ce , work( kCu , m , 0 ) , tol );
   }
 
  for( Index k = std::min( top + 1 , n ) ; k-- > 0 ; ) {
-  const Stage & nxt = st[ k + 1 ];
+  const SplitStage & nxt = st[ k + 1 ];
   const Index n0 = A[ k ].cols() , n1 = A[ k ].rows() , nu = B[ k ].cols();
-  const Index mk = G[ k ].rows() , rg = nxt.Gam.rows();
+  const Index mk = Gk( k ).rows() , rg = nxt.Gam.rows();
   // ( A , c ), and P ( A , c ) + ( 0 , p )
   auto Ac = work( kAc , n1 , n0 + 1 );
   Ac.leftCols( n0 ) = A[ k ];
@@ -926,13 +1205,13 @@ void StageEQP::split_backward( Stage * st , Index n , Index top ,
 
   auto Ce = work( kCe , mk + rg , n0 + 1 );
   auto Cu = work( kCu , mk + rg , nu );
-  Ce.topLeftCorner( mk , n0 ) = G[ k ];
-  Ce.col( n0 ).head( mk ) = g[ k ];
-  Cu.topRows( mk ) = H[ k ];
+  Ce.topLeftCorner( mk , n0 ) = Gk( k );
+  Ce.col( n0 ).head( mk ) = gk( k );
+  Cu.topRows( mk ) = Hk( k );
   if( rg ) {
-   Ce.bottomRows( rg ).noalias() = nxt.Gam * Ac;
-   Ce.col( n0 ).tail( rg ) = nxt.gam - Ce.col( n0 ).tail( rg );
-   Cu.bottomRows( rg ).noalias() = nxt.Gam * B[ k ];
+   Ce.bottomRows( rg ).noalias() = nxt.Gam.map() * Ac;
+   Ce.col( n0 ).tail( rg ) = nxt.gam.vec() - Ce.col( n0 ).tail( rg );
+   Cu.bottomRows( rg ).noalias() = nxt.Gam.map() * B[ k ];
    }
   st[ k ].m = mk;
   split_step( st[ k ] , Qx , Quu , Qq , Ce , Cu , tol );
@@ -942,15 +1221,15 @@ void StageEQP::split_backward( Stage * st , Index n , Index top ,
 /*--------------------------------------------------------------------------*/
 // x_0 minimizes the cost-to-go of s0 on its constraint-to-go
 
-void StageEQP::split_x0( Stage & s0 , Stage & sx , double tol )
+void StageEQP::split_x0( SplitStage & s0 , SplitStage & sx , double tol )
 {
  const Index n0 = s0.P.rows() , m = s0.Gam.rows();
  auto Qq = work( kQq , n0 , 1 );
  Qq = s0.p;
  auto Ce = work( kCe , m , 1 );
- Ce = s0.gam;
+ Ce = s0.gam.vec();
  sx.m = 0;
- split_step( sx , work( kQx , 0 , 1 ) , s0.P , Qq , Ce , s0.Gam , tol );
+ split_step( sx , work( kQx , 0 , 1 ) , s0.P , Qq , Ce , s0.Gam.map() , tol );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -958,15 +1237,17 @@ void StageEQP::split_x0( Stage & s0 , Stage & sx , double tol )
 // solve_stacked(), in the work matrix kPi
 
 Eigen::Map< StageEQP::Mat >
-StageEQP::split_mult( const Stage & st , const Eigen::Ref< const Vec > & xk ,
+StageEQP::split_mult( const SplitStage & st ,
+		      const Eigen::Ref< const Vec > & xk ,
 		      const Eigen::Ref< const Vec > & uk ,
 		      const Eigen::Ref< const Vec > & nu )
 {
  const Index rk = st.rk , m = st.U.rows();
+ const auto U = st.U.map();
  auto tn = work( kTn , m - rk , 1 );
- tn.noalias() = st.T.transpose() * nu;
+ tn.noalias() = st.T.map().transpose() * nu;
  auto pi = work( kPi , m , 1 );
- pi.noalias() = st.U.rightCols( m - rk ) * tn;
+ pi.noalias() = U.rightCols( m - rk ) * tn;
  if( rk ) {
   auto gu = work( kGu , st.Quu.rows() , 1 );
   gu.noalias() = st.Quu * uk;
@@ -975,13 +1256,17 @@ StageEQP::split_mult( const Stage & st , const Eigen::Ref< const Vec > & xk ,
   auto w = work( kWv , rk , 1 );
   w.noalias() = st.V.leftCols( rk ).transpose() * gu;
   if( ! st.lkind )
-   w.array() /= st.sigma.array();
+   w.array() /= st.sigma.vec().array();
   else
-   if( st.lkind == 1 )
-    st.L.triangularView< Eigen::Upper >().transpose().solveInPlace( w );
-   else
-    st.L.triangularView< Eigen::Lower >().transpose().solveInPlace( w );
-  pi.noalias() -= st.U.leftCols( rk ) * w;
+   if( st.lkind == 1 ) {
+    const auto Lu = st.L.map().triangularView< Eigen::Upper >();
+    Lu.transpose().solveInPlace( w );
+    }
+   else {
+    const auto Ll = st.L.map().triangularView< Eigen::Lower >();
+    Ll.transpose().solveInPlace( w );
+    }
+  pi.noalias() -= U.leftCols( rk ) * w;
   }
  return( pi );
  }
@@ -1043,12 +1328,12 @@ bool StageEQP::split_stage( Index k , bool all )
   bool chg = all;
   chg |= put_block( ch.Q[ j ] , Q[ k ] , X , X );
   chg |= put_entries( ch.q[ j ] , q[ k ] , X );
-  chg |= put_block( ch.G[ j ] , G[ k ] , Rw , X );
-  chg |= put_entries( ch.g[ j ] , g[ k ] , Rw );
+  chg |= put_rows( ch.G[ j ] , G[ k ] , Rw , &X );
+  chg |= put_rows( ch.g[ j ] , g[ k ] , Rw , nullptr );
   if( k < N ) {
    const auto & U = ch.iu[ j ];
    const auto & X1 = ch.ix[ j + 1 ];
-   chg |= put_block( ch.H[ j ] , H[ k ] , Rw , U );
+   chg |= put_rows( ch.H[ j ] , H[ k ] , Rw , &U );
    chg |= put_block( ch.A[ j ] , A[ k ] , X1 , X );
    chg |= put_block( ch.B[ j ] , B[ k ] , X1 , U );
    chg |= put_entries( ch.c[ j ] , c[ k ] , X1 );
@@ -1058,7 +1343,7 @@ bool StageEQP::split_stage( Index k , bool all )
    }
   else
    if( Index( ch.H[ j ].rows() ) != Rw.size() )
-    ch.H[ j ].resize( Rw.size() , 0 );
+    ch.H[ j ].set( Rw.size() , 0 );
   if( chg )
    ch.dirty[ j ] = 1;
   }
@@ -1070,14 +1355,14 @@ bool StageEQP::split_stage( Index k , bool all )
 bool StageEQP::solve_split( double tol , double & incons )
 {
  const Index N = num_stages() , J = f_joint , n = N - J;
- const std::string where = "StageEQP::solve: ";
  if( ( v_gx.size() != N + 1 ) || ( v_gu.size() != N ) )
-  throw( std::invalid_argument( where + "the groups are not of N stages" ) );
+  throw( std::invalid_argument( "StageEQP::solve: the groups are not of N "
+				"stages" ) );
  for( Index k = 0 ; k <= N ; ++k )
   if( ( v_gx[ k ].size() != std::size_t( Q[ k ].rows() ) ) ||
       ( ( k < N ) &&
 	( v_gu[ k ].size() != std::size_t( R[ k ].rows() ) ) ) )
-   throw( std::invalid_argument( where + "the groups of stage " +
+   throw( std::invalid_argument( "StageEQP::solve: the groups of stage " +
 				 std::to_string( k ) + " are not of its "
 				 "size" ) );
 
@@ -1092,13 +1377,14 @@ bool StageEQP::solve_split( double tol , double & incons )
    ch.ir.assign( n + 1 , {} );
    for( auto * M : { &ch.A , &ch.B , &ch.S , &ch.R } )
     M->assign( n , Mat() );
-   for( auto * M : { &ch.Q , &ch.G , &ch.H } )
-    M->assign( n + 1 , Mat() );
+   ch.Q.assign( n + 1 , Mat() );
+   for( auto * M : { &ch.G , &ch.H , &ch.g , &ch.mu } )
+    M->assign( n + 1 , Buf() );
    for( auto * v : { &ch.c , &ch.r , &ch.u } )
     v->assign( n , Vec() );
-   for( auto * v : { &ch.q , &ch.g , &ch.x , &ch.mu } )
+   for( auto * v : { &ch.q , &ch.x } )
     v->assign( n + 1 , Vec() );
-   ch.st.assign( n + 1 + ( J ? 0 : 1 ) , Stage() );
+   ch.st.assign( n + 1 + ( J ? 0 : 1 ) , SplitStage() );
    ch.dirty.assign( n + 1 , 1 );
    }
   for( Index j = 0 ; j <= n ; ++j ) {
@@ -1108,9 +1394,10 @@ bool StageEQP::solve_split( double tol , double & incons )
     for( Index i = 0 ; i < v_gu[ J + j ].size() ; ++i )
      v_ch[ v_gu[ J + j ][ i ] ].iu[ j ].push_back( i );
    }
-  v_jst.assign( J + 2 , Stage() );
+  v_jst.assign( J + 2 , SplitStage() );
   v_jdirty.assign( J , 1 );
-  v_nu.assign( f_ng , Vec() );
+  v_nu.assign( f_ng , Buf() );
+  f_reserved = false;
   }
  for( Index k = J ; k <= N ; ++k )
   if( full || v_dirty[ k ] )
@@ -1124,11 +1411,15 @@ bool StageEQP::solve_split( double tol , double & incons )
  f_qr = use_qr;
  f_split_ok = true;
  v_st.clear();  // the recursion of all the components is to be done anew
+ if( ! f_reserved ) {
+  split_reserve();
+  f_reserved = true;
+  }
 
  auto totals = [ & ]( void ) {
   incons = 0;
   dropped = to_go = 0;
-  auto add = [ & ]( const Stage & st ) {
+  auto add = [ & ]( const SplitStage & st ) {
    incons = std::max( incons , st.incons );
    dropped += st.dropped;
    to_go += st.to_go;
@@ -1157,8 +1448,8 @@ bool StageEQP::solve_split( double tol , double & incons )
    continue;
   split_backward( ch.st.data() , n , top , ch.A.data() , ch.B.data() ,
 		  ch.c.data() , ch.Q.data() , ch.q.data() , ch.S.data() ,
-		  ch.R.data() , ch.r.data() , ch.G.data() , ch.H.data() ,
-		  ch.g.data() , true , tol );
+		  ch.R.data() , ch.r.data() , nullptr , nullptr , nullptr ,
+		  ch.G.data() , ch.H.data() , ch.g.data() , true , tol );
   if( ! J )
    split_x0( ch.st[ 0 ] , ch.st[ n + 1 ] , tol );
   ch.dirty.assign( n + 1 , 0 );
@@ -1181,35 +1472,38 @@ bool StageEQP::solve_split( double tol , double & incons )
      }
   if( top != Inf< Index >() ) {
    if( any ) {
-    Stage & tm = v_jst[ J ];
+    SplitStage & tm = v_jst[ J ];
     const Index nI = Q[ J ].rows();
     Index nr = 0;
     for( const auto & ch : v_ch )
      nr += ch.st[ 0 ].Gam.rows();
     tm.P.setZero( nI , nI );
     tm.p.setZero( nI );
-    tm.Gam.setZero( nr , nI );
-    tm.gam.resize( nr );
+    auto TG = tm.Gam.set( nr , nI );
+    TG.setZero();
+    auto tg = tm.gam.set( nr , 1 );
     Index r0 = 0;
     for( const auto & ch : v_ch ) {
      const auto & I = ch.ix[ 0 ];
-     const Stage & s0 = ch.st[ 0 ];
+     const SplitStage & s0 = ch.st[ 0 ];
+     const auto SG = s0.Gam.map();
      for( Index a = 0 ; a < I.size() ; ++a ) {
       tm.p( I[ a ] ) = s0.p( a );
       for( Index e = 0 ; e < I.size() ; ++e )
        tm.P( I[ a ] , I[ e ] ) = s0.P( a , e );
       }
-     for( Index h = 0 ; h < Index( s0.Gam.rows() ) ; ++h ) {
+     for( Index h = 0 ; h < Index( SG.rows() ) ; ++h ) {
       for( Index a = 0 ; a < I.size() ; ++a )
-       tm.Gam( r0 + h , I[ a ] ) = s0.Gam( h , a );
-      tm.gam( r0 + h ) = s0.gam( h );
+       TG( r0 + h , I[ a ] ) = SG( h , a );
+      tg( r0 + h ) = s0.gam.b[ h ];
       }
-     r0 += s0.Gam.rows();
+     r0 += SG.rows();
      }
     }
    split_backward( v_jst.data() , J , top , A.data() , B.data() , c.data() ,
 		   Q.data() , q.data() , S.data() , R.data() , r.data() ,
-		   G.data() , H.data() , g.data() , false , tol );
+		   G.data() , H.data() , g.data() , nullptr , nullptr ,
+		   nullptr , false , tol );
    split_x0( v_jst[ 0 ] , v_jst[ J + 1 ] , tol );
    v_jdirty.assign( J , 0 );
    joint = true;
@@ -1227,12 +1521,12 @@ bool StageEQP::solve_split( double tol , double & incons )
  mu.resize( N + 1 );
  for( Index k = 0 ; k <= N ; ++k ) {
   x[ k ].resize( Q[ k ].rows() );
-  mu[ k ].resize( G[ k ].rows() );
+  mu_resize( k , G[ k ].rows() );
   if( k < N )
    u[ k ].resize( R[ k ].rows() );
   }
  if( joint ) {
-  const Stage & sx = v_jst[ J + 1 ];
+  const SplitStage & sx = v_jst[ J + 1 ];
   x[ 0 ] = sx.k;
   Index nsz = 0;
   int cur = 0;
@@ -1242,7 +1536,7 @@ bool StageEQP::solve_split( double tol , double & incons )
    work( kNu , nsz , 1 ) = pi;
    }
   for( Index k = 0 ; k < J ; ++k ) {
-   const Stage & st = v_jst[ k ];
+   const SplitStage & st = v_jst[ k ];
    u[ k ].noalias() = st.K * x[ k ];
    u[ k ] += st.k;
    x[ k + 1 ].noalias() = A[ k ] * x[ k ];
@@ -1259,7 +1553,7 @@ bool StageEQP::solve_split( double tol , double & incons )
   Index r0 = 0;
   for( Index b = 0 ; b < f_ng ; ++b ) {
    const Index nr = v_ch[ b ].st[ 0 ].Gam.rows();
-   v_nu[ b ] = nu.col( 0 ).segment( r0 , nr );
+   v_nu[ b ].set( nr , 1 ) = nu.col( 0 ).segment( r0 , nr );
    r0 += nr;
    }
   }
@@ -1277,18 +1571,18 @@ bool StageEQP::solve_split( double tol , double & incons )
    ch.x[ 0 ].resize( I.size() );
    for( Index a = 0 ; a < I.size() ; ++a )
     ch.x[ 0 ]( a ) = x[ J ]( I[ a ] );
-   nsz = v_nu[ b ].size();
-   work( kNu , nsz , 1 ) = v_nu[ b ];
+   nsz = v_nu[ b ].rows();
+   work( kNu , nsz , 1 ) = v_nu[ b ].map();
    }
   else {
-   const Stage & sx = ch.st[ n + 1 ];
+   const SplitStage & sx = ch.st[ n + 1 ];
    ch.x[ 0 ] = sx.k;
    auto pi = split_mult( sx , f_none , ch.x[ 0 ] , f_none );
    nsz = pi.rows();
    work( kNu , nsz , 1 ) = pi;
    }
   for( Index j = 0 ; j < n ; ++j ) {
-   const Stage & st = ch.st[ j ];
+   const SplitStage & st = ch.st[ j ];
    ch.u[ j ].resize( st.K.rows() );
    ch.u[ j ].noalias() = st.K * ch.x[ j ];
    ch.u[ j ] += st.k;
@@ -1298,14 +1592,14 @@ bool StageEQP::solve_split( double tol , double & incons )
    ch.x[ j + 1 ] += ch.c[ j ];
    auto pk = split_mult( st , ch.x[ j ] , ch.u[ j ] ,
 			 work( kNu + cur , nsz , 1 ).col( 0 ) );
-   ch.mu[ j ] = pk.col( 0 ).head( st.m );
+   ch.mu[ j ].set( st.m , 1 ) = pk.col( 0 ).head( st.m );
    nsz = pk.rows() - st.m;
    work( kNu + 1 - cur , nsz , 1 ) = pk.bottomRows( nsz );
    cur = 1 - cur;
    }
   auto pk = split_mult( ch.st[ n ] , ch.x[ n ] , f_none ,
 			work( kNu + cur , nsz , 1 ).col( 0 ) );
-  ch.mu[ n ] = pk.col( 0 );
+  ch.mu[ n ].set( pk.rows() , 1 ) = pk.col( 0 );
   }
 
  // all the chains into the trajectory and the multipliers
@@ -1318,7 +1612,7 @@ bool StageEQP::solve_split( double tol , double & incons )
     for( Index a = 0 ; a < ch.iu[ j ].size() ; ++a )
      u[ k ]( ch.iu[ j ][ a ] ) = ch.u[ j ]( a );
    for( Index a = 0 ; a < ch.ir[ j ].size() ; ++a )
-    mu[ k ]( ch.ir[ j ][ a ] ) = ch.mu[ j ]( a );
+    mu[ k ]( ch.ir[ j ][ a ] ) = ch.mu[ j ].b[ a ];
    }
  return( true );
 

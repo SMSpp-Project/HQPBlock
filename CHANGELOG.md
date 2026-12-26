@@ -28,10 +28,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all the components, given the cost-to-go and the constraint-to-go of
   stage `K_c + 1` by the groups (a primal Schur complement on that state);
   with `intIncremental` a change of the working set at a stage after `K_c`
-  recomputes only its group, and the work matrices and the factorizations
-  of the split recursion are kept from a solve to the next one; if `K_c >=
-  N - 1`, or if there is one group, the recursion is the previous one, bit
-  by bit, otherwise the solution is the same but for rounding, and
+  recomputes only its group; the split recursion keeps all its storage
+  from a solve to the next one (the work matrices, the factorizations,
+  done in place as those of Eigen and with the same results, the blocks
+  of the stages, the data of the groups and the multipliers of each
+  stage), and its first solve at a level sizes it for the rows that the
+  hard rows of the level can bring to each stage
+  (`StageEQP::set_row_bounds()`, given by `HQPStageSolver`), so that the
+  recursion of a subproblem after the first one of a level allocates no
+  memory unless a stage needs a singular value decomposition or its
+  reduced Hessian is singular; if `K_c >= N - 1`, or if there is one
+  group, the recursion is the previous one, bit by bit, otherwise the
+  solution is the same but for rounding, and
   `was_split()` and the log say whether it was split; the recursion is the
   class `StageEQP` of its own header `StageEQP.h`, with `piecewise_min()`,
   which `HQPStageSolver` keeps as `HQPStageSolver::StageEQP` and
@@ -202,6 +210,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is solved anew without merging
 
 ### Changed
+
+- the unit test on the instance files accepts a solution lexicographically
+  better than the one that the file carries (the values of the levels
+  equal up to the first one where they differ, and lower there) and says
+  so, since that solution comes from the code that generated the file and
+  may be suboptimal: on the steps 96, 97 and 194 of the 30 robots of the
+  radial Model Predictive Control, the solver of the HO-MPC stops above
+  the optimum of the last level, which `HQPStageSolver`, DAQP and MOSEK
+  find
 
 - the line that `HQPSolver` writes on the log for a level whose inner Solver
   fails is `level p status s stopped`, with the level and the status in

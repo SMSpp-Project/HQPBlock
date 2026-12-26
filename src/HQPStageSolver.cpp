@@ -482,7 +482,45 @@ void HQPStageSolver::set_split( void )
   for( Index k = 0 ; k < N ; ++k )
    gu[ k ].insert( gu[ k ].end() , v_gx[ k + 1 ].begin() ,
 		   v_gx[ k + 1 ].begin() + v_ns[ k + 1 ] );
+ // the bounds of the rows of each stage, all and those of each group (the
+ // group of their entries), which size the storage of the recursion once
+ // for the level
+ Index ng = 0;
+ for( const auto * gv : { &v_gx , &gu } )
+  for( const auto & v : *gv )
+   for( auto b : v )
+    ng = std::max( ng , b + 1 );
+ std::vector< Index > rb( N + 1 );
+ std::vector< std::vector< Index > > grb( N + 1 ,
+					   std::vector< Index >( ng , 0 ) );
+ for( Index k = 0 ; k <= N ; ++k ) {
+  rb[ k ] = v_st_hard[ k ].size();
+  for( auto t : v_st_hard[ k ] ) {
+   const auto & hr = v_hard[ t ];
+   const auto & M = hr.eq ? hb.get_A( hr.q ) : hb.get_C( hr.q );
+   Index b = Inf< Index >();
+   bool two = false;
+   for( HQPBlock::SparseMatrix::InnerIterator it( M , hr.h ) ; it ; ++it ) {
+    if( it.value() == 0 )
+     continue;
+    const Index j = it.col();
+    const Index g = vt[ j ] ? v_gx[ vs[ j ] ][ v_pos[ j ] ]
+			    : v_gu[ vs[ j ] ][ v_pos[ j ] ];
+    if( b == Inf< Index >() )
+     b = g;
+    else
+     if( g != b ) {
+      two = true;
+      break;
+      }
+    }
+   if( ! two )
+    ++grb[ k ][ b == Inf< Index >() ? 0 : b ];
+   }
+  }
+
  f_eqp.set_split( J , v_gx , std::move( gu ) );
+ f_eqp.set_row_bounds( std::move( rb ) , std::move( grb ) );
  f_split_stage = J;
  }
 
