@@ -128,7 +128,12 @@ namespace SMSpp_di_unipi_it
  *
  * - otherwise, the row of \f$ \mathcal{W} \f$ with the most negative
  *   multiplier (if below \f$ - \f$ dblDualTol) leaves \f$ \mathcal{W} \f$,
- *   and if there is none the point is optimal.
+ *   and if there is none the point is optimal; after a step taken in full
+ *   (no row blocks it, nor does the search stop before its end), the new
+ *   point is the solution of the subproblem, and if the tasks violated
+ *   there are those of \f$ \mathcal{V} \f$ the subproblem is not solved
+ *   again: its multipliers are read as they are (but with intResUpdate,
+ *   which reads them on the residuals computed anew).
  *
  * A row blocks a step only if the whole step would violate it by more than
  * half of dblFeasTol, so that a row that depends on the working set, which
@@ -176,8 +181,13 @@ namespace SMSpp_di_unipi_it
  * intWarmRepair == k > 0, if the solution of the subproblem by index is
  * not feasible but the subproblem is consistent, the rows that it violates
  * enter the working set and the subproblem is solved again, up to k times,
- * before the starting point is taken (the rows that the solution violates
- * are those that a step towards it would meet). With intWarmStart == 2
+ * before the starting point is taken. This helps if \f$ \mathcal{W}'
+ * \f$ misses rows of the new optimum, which the solution then violates; if
+ * it rather holds rows that are no longer active there, which pull the
+ * solution across other rows, the rows added are not active at the
+ * optimum either, and each costs 2 subproblems to leave the working set,
+ * so that the repaired start may take more iterations than the one from
+ * the starting point. With intWarmStart == 2
  * only the attempt by index is repaired: the shifted one is taken only if
  * it needs no repair. A feasible solution of either attempt is not taken
  * if its objective is above that of the starting point (by more than
@@ -350,7 +360,9 @@ class HQPStageSolver : public Solver
   *   general notes], the repaired solution being taken under the same
   *   test of its objective as that of intWarmStart; each solve counts as
   *   an iteration, and with intLogVerb >= 1 the log says how many were
-  *   taken;
+  *   taken; whether it saves iterations depends on the rows that the
+  *   previous working set misses or holds too many [see the general
+  *   notes], hence the default 0;
   *
   * - intSplit [0]: 0, the recursion runs on all the components of the
   *   stages together; 1, it is split by the subsystems of the dynamics

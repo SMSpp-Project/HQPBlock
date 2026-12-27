@@ -1296,7 +1296,12 @@ int HQPStageSolver::compute( bool changedvars )
  if( upd && ( status == kOK ) )
   refresh();
 
- std::vector< char > viol;
+ // after a step taken in full the point is the solution of the subproblem
+ // just solved, which is that of the next iteration if the violated tasks
+ // are the same: its solution and multipliers are reused, not computed
+ // again (not with intResUpdate, which reads them on fresh residuals)
+ std::vector< char > viol , viol_full;
+ bool full = false;
  while( status == kOK ) {
   if( f_iter >= f_max_iter ) {
    status = kStopIter;
@@ -1304,6 +1309,9 @@ int HQPStageSolver::compute( bool changedvars )
    }
 
   viol = upd ? violated_res() : violated_tasks( z );
+  if( full && ( viol == viol_full ) )
+   reuse = true;
+  full = false;
   if( reuse ) {
    zbar = z;
    v_hs.assign( v_hard.size() , 0.0 );
@@ -1404,6 +1412,11 @@ int HQPStageSolver::compute( bool changedvars )
   z += t * dz;
   if( ( blk != Inf< Index >() ) && ( t >= T ) )
    work[ blk ] = 1;
+  else
+   if( ( ! upd ) && ( t == 1 ) ) {
+    full = true;
+    viol_full = viol;
+    }
   if( upd ) {
    for( Index h = 0 ; h < re.size() ; ++h )
     re[ h ] += t * se[ h ];

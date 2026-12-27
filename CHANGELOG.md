@@ -211,6 +211,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `HQPStageSolver` does not solve again, after a step taken in full (no
+  row blocks it, nor does the search stop before its end), the subproblem
+  whose solution is the new point if the tasks violated there are those of
+  the subproblem: the next iteration reads its multipliers as they are,
+  where it solved the same subproblem again to find a null step (not with
+  `intResUpdate`, which reads them on residuals computed anew); on the 27
+  pairs of consecutive steps of the 30 robots of the radial Model
+  Predictive Control the subproblems solved go from 1055 to 892 from the
+  solution of the level before, from 1097 to 977 with the warm start by
+  index, and from 1469 to 1293 on the 30 steps solved alone, with the same
+  values of the levels; the unit test on consecutive steps prints the
+  iterations of the warm starts with no bound among them, since a previous
+  working set holding rows no longer active may make a warm start take
+  more than the one from scratch, and the Doxygen of `intWarmRepair` says
+  when the repair helps (the previous working set misses rows of the new
+  optimum) and what it costs otherwise (2 subproblems for each row added
+  that is not active there)
+
 - the unit test on the instance files accepts a solution lexicographically
   better than the one that the file carries (the values of the levels
   equal up to the first one where they differ, and lower there) and says
