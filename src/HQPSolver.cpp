@@ -562,8 +562,9 @@ int HQPSolver::level_BSCfg( Index p ) const
 
 /*--------------------------------------------------------------------------*/
 // the first Solver of the BlockSolverConfig of level p that is in the
-// factory, with its ComputeConfig (if any), attached to the Block; nullptr
-// if there is none
+// factory, or else the first that the resolver builds [see
+// SMSpp_first_available()], with its ComputeConfig (if any), attached to
+// the Block; nullptr if there is none
 
 Solver * HQPSolver::new_inner( Index p )
 {
@@ -574,21 +575,19 @@ Solver * HQPSolver::new_inner( Index p )
 
  const auto & names = bsc->get_SolverNames();
  const auto & cfgs = bsc->get_SolverConfigs();
- for( Index i = 0 ; i < names.size() ; ++i ) {
-  if( ! Solver::has_Solver( names[ i ] ) )
-   continue;
-  // deleted if anything throws before it is returned
-  std::unique_ptr< Solver > s( Solver::new_Solver( names[ i ] ) );
-  if( ( i < cfgs.size() ) && cfgs[ i ] )
-   s->set_ComputeConfig( cfgs[ i ] );
-  s->set_Block( f_Block );
-  // after the ComputeConfig, which may create Solvers of its own that the
-  // log is passed to (e.g., the inner Solver of a LagrangianDualSolver)
-  if( f_log )
-   s->set_log( f_log );
-  return( s.release() );
-  }
- return( nullptr );
+ const auto i = SMSpp_first_available( names , Solver::has_Solver );
+ if( i >= names.size() )
+  return( nullptr );
+ // deleted if anything throws before it is returned
+ std::unique_ptr< Solver > s( Solver::new_Solver( names[ i ] ) );
+ if( ( i < cfgs.size() ) && cfgs[ i ] )
+  s->set_ComputeConfig( cfgs[ i ] );
+ s->set_Block( f_Block );
+ // after the ComputeConfig, which may create Solvers of its own that the
+ // log is passed to (e.g., the inner Solver of a LagrangianDualSolver)
+ if( f_log )
+  s->set_log( f_log );
+ return( s.release() );
  }
 
 /*--------------------------------------------------------------------------*/

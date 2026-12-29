@@ -809,10 +809,12 @@ class HQPSolver : public Solver
  /// creates the inner Solver of level p and attaches it
  /** Creates, through the Solver factory, the first Solver of the
   * BlockSolverConfig of level p [see level_BSCfg()] that is in the
-  * factory, configures it with its ComputeConfig, attaches it to the Block
-  * (without registering it) and gives it the log of the HQPSolver, if any;
-  * returns nullptr if there is no Block, no BlockSolverConfig or none of
-  * its Solver is in the factory. */
+  * factory, or else, with the resolver of the core on, the first that it
+  * builds [see SMSpp_first_available() in SMSFactory.h], configures it with
+  * its ComputeConfig, attaches it to the Block (without registering it) and
+  * gives it the log of the HQPSolver, if any; returns nullptr if there is
+  * no Block, no BlockSolverConfig or none of its Solver is in the factory
+  * or is built. */
 
  Solver * new_inner( Index p = 0 );
 

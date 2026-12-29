@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `HQPSolver` takes the inner `Solver` of a level by
+  `SMSpp_first_available()` of the core: the first of the
+  `BlockSolverConfig` that is in the factory, or else, with the resolver of
+  the core on (`SMSpp_RESOLVE`), the first that it builds
+
 - the property `HQPBlock_BACKENDS` of the target, exported with the
   package, lists the backends built (`DAQP` if `HQPDAQPSolver` is), for a
   generator expression that holds also in a module configured before
