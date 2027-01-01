@@ -133,7 +133,11 @@ namespace SMSpp_di_unipi_it
  *   point is the solution of the subproblem, and if the tasks violated
  *   there are those of \f$ \mathcal{V} \f$ the subproblem is not solved
  *   again: its multipliers are read as they are (but with intResUpdate,
- *   which reads them on the residuals computed anew).
+ *   which reads them on the residuals computed anew); a task whose
+ *   residual there is within dblFeasTol \f$ ( 1 + | d | ) \f$ does not
+ *   count in this comparison, since it is satisfied as an equality but
+ *   for rounding, which decides whether it is violated, and its term
+ *   changes the solution and the multipliers only by its residual.
  *
  * A row blocks a step only if the whole step would violate it by more than
  * half of dblFeasTol, so that a row that depends on the working set, which

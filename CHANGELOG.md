@@ -232,6 +232,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `HQPStageSolver` does not solve again the subproblem whose solution is
+  the current point, after the check of the warm start or a step taken in
+  full, when the violated tasks differ from those of the subproblem only
+  by tasks whose residual there is within `dblFeasTol` (relative to
+  `1 + |d|`): such a task is satisfied as an equality but for rounding, and
+  its term changes the solution and the multipliers only by its residual;
+  on the steps of the radial Model Predictive Control the subproblems
+  solved with the warm start go from 180 to 150 on the 30 steps of 8
+  robots with N = 3 (as many as from the solution of the level before), and
+  from 977 to 959 on the 27 of 30 robots (2321 to 2265 over all the
+  sequences, and on no step more), with the same values of the levels, the
+  Doxygen of the class saying so
+
 - `HQPStageSolver` does not solve again, after a step taken in full (no
   row blocks it, nor does the search stop before its end), the subproblem
   whose solution is the new point if the tasks violated there are those of

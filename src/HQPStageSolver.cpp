@@ -1083,6 +1083,23 @@ int HQPStageSolver::compute( bool changedvars )
    }
   return( viol );
   };
+ // true if the tasks violated at x are those of viol but for the ones whose
+ // residual at x is within dblFeasTol: such a task is satisfied as an
+ // equality but for rounding, which decides on which side it is, and its
+ // term changes the solution and the multipliers of the subproblem only by
+ // its residual, so that the subproblem of viol is not solved again
+ auto same_tasks = [ & ]( const Vec & x , const std::vector< char > & viol ) {
+  for( Index t = 0 ; t < v_task_in.size() ; ++t ) {
+   const Index i = v_task_in[ t ];
+   const double r =
+     row_dot( hb->get_C( f_p ) , i - hb->get_ineq_start( f_p ) , x ) - d[ i ];
+   const double a = 1 + std::abs( d[ i ] );
+   if( ( ( r > 1e-15 * a ) != bool( viol[ t ] ) ) &&
+       ( std::abs( r ) > f_feas_tol * a ) )
+    return( false );
+   }
+  return( true );
+  };
  // a hard inequality row not in the working set that is violated at x
  auto infeasible = [ & ]( const Vec & x , const std::vector< char > & work ) {
   for( Index t = 0 ; t < v_hard.size() ; ++t )
@@ -1170,7 +1187,7 @@ int HQPStageSolver::compute( bool changedvars )
     f_shifted = sh;
     f_repaired = rounds;
     start_violated = false;
-    reuse = ( violated_tasks( z ) == vtry );
+    reuse = same_tasks( z , vtry );
     break;
     }
    }
@@ -1309,7 +1326,7 @@ int HQPStageSolver::compute( bool changedvars )
    }
 
   viol = upd ? violated_res() : violated_tasks( z );
-  if( full && ( viol == viol_full ) )
+  if( full && same_tasks( z , viol_full ) )
    reuse = true;
   full = false;
   if( reuse ) {
