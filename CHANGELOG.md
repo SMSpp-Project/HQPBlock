@@ -9,11 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `HQPSolver` takes the inner `Solver` of a level by
-  `SMSpp_first_available()` of the core: the first of the
-  `BlockSolverConfig` that is in the factory, or else, with the resolver of
-  the core on (`SMSpp_RESOLVE`), the first that it builds
-
 - the property `HQPBlock_BACKENDS` of the target, exported with the
   package, lists the backends built (`DAQP` if `HQPDAQPSolver` is), for a
   generator expression that holds also in a module configured before
@@ -231,6 +226,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is solved anew without merging
 
 ### Changed
+
+- `HQPSolver` creates the inner `Solver` of a level, by the factory, out of
+  the first `Solver` of its `BlockSolverConfig`, as the other `Solver` with
+  an inner one do, where it took the first one in the factory: a `Solver`
+  not in the build goes to the resolver of the core as any other name
+  (with `SMSpp_RESOLVE` on, its module is built), and if it cannot be
+  constructed there is no inner `Solver` and `compute()` returns `kError`
 
 - `HQPStageSolver` does not solve again the subproblem whose solution is
   the current point, after the check of the warm start or a step taken in

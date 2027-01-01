@@ -69,12 +69,12 @@ namespace SMSpp_di_unipi_it
  * set_par()]). The inner Solver is any Solver that can deal with a convex
  * QP with linear constraints (e.g., a :MILPSolver); all those of the levels
  * are created through the Solver factory out of the same BlockSolverConfig,
- * whose filename is the string parameter strInnerBSC [see set_par()], the
- * first of its Solver that is in the factory being used, together with its
- * ComputeConfig, unless vintLevelBSCfg gives level p a BlockSolverConfig
- * of its own out of vstrInnerCfg [see set_par( std::vector< int > )],
- * e.g., to have a dense active-set Solver on the small levels and another
- * one on a large level, or HQPStageSolver on the levels where it applies.
+ * whose filename is the string parameter strInnerBSC [see set_par()], its
+ * first Solver being used, together with its ComputeConfig, unless
+ * vintLevelBSCfg gives level p a BlockSolverConfig of its own out of
+ * vstrInnerCfg [see set_par( std::vector< int > )], e.g., to have a dense
+ * active-set Solver on the small levels and another one on a large level,
+ * or HQPStageSolver on the levels where it applies.
  * That of level 0 is created as soon as both the Block and its
  * BlockSolverConfig are there, that of level p > 0 the first time
  * compute() reaches level p, and it then loads the HQPBlock as it is.
@@ -343,9 +343,9 @@ class HQPSolver : public Solver
   * - vintLevelBSCfg [empty]: if non-empty(), this maps the
   *   BlockSolverConfig created according to vstrInnerCfg [see] into the
   *   levels of the hierarchy: vintLevelBSCfg[ p ] = k means that the inner
-  *   Solver of level p is the first Solver in the factory of the
-  *   BlockSolverConfig created using the k-th position in vstrInnerCfg,
-  *   with its ComputeConfig. If k is not a valid position into
+  *   Solver of level p is the first Solver of the BlockSolverConfig
+  *   created using the k-th position in vstrInnerCfg, with its
+  *   ComputeConfig. If k is not a valid position into
   *   vstrInnerCfg (it is negative or >= vstrInnerCfg.size()), or the
   *   corresponding Configuration is not a BlockSolverConfig, then the inner
   *   Solver of level p is that of strInnerBSC. The levels p >=
@@ -513,8 +513,8 @@ class HQPSolver : public Solver
  /** Returns the inner Solver of level p, nullptr if it has not been created
   * yet [see create_inner()] or, with intOneInner, if level p is solved by
   * that of a previous level; that of level 0 is there as soon as the
-  * HQPSolver has both the Block and a BlockSolverConfig with a Solver that
-  * is in the factory. */
+  * HQPSolver has both the Block and a BlockSolverConfig whose first Solver
+  * can be constructed [see new_inner()]. */
 
  [[nodiscard]] Solver * get_inner_Solver( Index p = 0 ) const {
   return( p < v_inner.size() ? v_inner[ p ] : nullptr );
@@ -791,9 +791,8 @@ class HQPSolver : public Solver
 /*-------------------------- PROTECTED METHODS -----------------------------*/
 
  /// creates the inner Solver of level 0 [see new_inner()]
- /** Creates the inner Solver of level 0 with new_inner(); if none of the
-  * Solver of the BlockSolverConfig is in the factory there is no inner
-  * Solver, and compute() returns kError. */
+ /** Creates the inner Solver of level 0 with new_inner(); if it returns
+  * nullptr there is no inner Solver, and compute() returns kError. */
 
  void create_inner( void );
 
@@ -807,14 +806,14 @@ class HQPSolver : public Solver
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// creates the inner Solver of level p and attaches it
- /** Creates, through the Solver factory, the first Solver of the
-  * BlockSolverConfig of level p [see level_BSCfg()] that is in the
-  * factory, or else, with the resolver of the core on, the first that it
-  * builds [see SMSpp_first_available() in SMSFactory.h], configures it with
-  * its ComputeConfig, attaches it to the Block (without registering it) and
-  * gives it the log of the HQPSolver, if any; returns nullptr if there is
-  * no Block, no BlockSolverConfig or none of its Solver is in the factory
-  * or is built. */
+ /** Creates, through the Solver factory [see Solver::new_Solver()], the
+  * first Solver of the BlockSolverConfig of level p [see level_BSCfg()],
+  * configures it with its ComputeConfig, attaches it to the Block (without
+  * registering it) and gives it the log of the HQPSolver, if any; returns
+  * nullptr if there is no Block, no BlockSolverConfig or no Solver in it,
+  * or if that Solver cannot be constructed (it is not in the build, nor
+  * built by the resolver of the core, or its constructor throws, e.g., for
+  * the lack of a license). */
 
  Solver * new_inner( Index p = 0 );
 

@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <iomanip>
 #include <memory>
 
@@ -561,10 +562,9 @@ int HQPSolver::level_BSCfg( Index p ) const
  }
 
 /*--------------------------------------------------------------------------*/
-// the first Solver of the BlockSolverConfig of level p that is in the
-// factory, or else the first that the resolver builds [see
-// SMSpp_first_available()], with its ComputeConfig (if any), attached to
-// the Block; nullptr if there is none
+// the first Solver of the BlockSolverConfig of level p, with its
+// ComputeConfig (if any), attached to the Block; nullptr if it cannot be
+// constructed
 
 Solver * HQPSolver::new_inner( Index p )
 {
@@ -575,13 +575,18 @@ Solver * HQPSolver::new_inner( Index p )
 
  const auto & names = bsc->get_SolverNames();
  const auto & cfgs = bsc->get_SolverConfigs();
- const auto i = SMSpp_first_available( names , Solver::has_Solver );
- if( i >= names.size() )
+ if( names.empty() )
   return( nullptr );
  // deleted if anything throws before it is returned
- std::unique_ptr< Solver > s( Solver::new_Solver( names[ i ] ) );
- if( ( i < cfgs.size() ) && cfgs[ i ] )
-  s->set_ComputeConfig( cfgs[ i ] );
+ std::unique_ptr< Solver > s;
+ try {
+  s.reset( Solver::new_Solver( names.front() ) );
+  }
+ catch( const std::exception & ) {  // not in the build, or it cannot run
+  return( nullptr );
+  }
+ if( ( ! cfgs.empty() ) && cfgs.front() )
+  s->set_ComputeConfig( cfgs.front() );
  s->set_Block( f_Block );
  // after the ComputeConfig, which may create Solvers of its own that the
  // log is passed to (e.g., the inner Solver of a LagrangianDualSolver)
