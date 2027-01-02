@@ -513,8 +513,8 @@ class HQPSolver : public Solver
  /** Returns the inner Solver of level p, nullptr if it has not been created
   * yet [see create_inner()] or, with intOneInner, if level p is solved by
   * that of a previous level; that of level 0 is there as soon as the
-  * HQPSolver has both the Block and a BlockSolverConfig whose first Solver
-  * can be constructed [see new_inner()]. */
+  * HQPSolver has both the Block and a BlockSolverConfig with a Solver [see
+  * new_inner()]. */
 
  [[nodiscard]] Solver * get_inner_Solver( Index p = 0 ) const {
   return( p < v_inner.size() ? v_inner[ p ] : nullptr );
@@ -791,8 +791,9 @@ class HQPSolver : public Solver
 /*-------------------------- PROTECTED METHODS -----------------------------*/
 
  /// creates the inner Solver of level 0 [see new_inner()]
- /** Creates the inner Solver of level 0 with new_inner(); if it returns
-  * nullptr there is no inner Solver, and compute() returns kError. */
+ /** Creates the inner Solver of level 0 with new_inner(), whose exceptions
+  * go through; if it returns nullptr there is no inner Solver, and
+  * compute() returns kError. */
 
  void create_inner( void );
 
@@ -810,10 +811,11 @@ class HQPSolver : public Solver
   * first Solver of the BlockSolverConfig of level p [see level_BSCfg()],
   * configures it with its ComputeConfig, attaches it to the Block (without
   * registering it) and gives it the log of the HQPSolver, if any; returns
-  * nullptr if there is no Block, no BlockSolverConfig or no Solver in it,
-  * or if that Solver cannot be constructed (it is not in the build, nor
-  * built by the resolver of the core, or its constructor throws, e.g., for
-  * the lack of a license). */
+  * nullptr if there is no Block, no BlockSolverConfig or no Solver in it.
+  * What Solver::new_Solver() throws goes through, e.g.,
+  * std::invalid_argument if the Solver is not in the build (nor built by
+  * the resolver of the core), as does what its constructor or its
+  * ComputeConfig throw. */
 
  Solver * new_inner( Index p = 0 );
 

@@ -231,8 +231,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the first `Solver` of its `BlockSolverConfig`, as the other `Solver` with
   an inner one do, where it took the first one in the factory: a `Solver`
   not in the build goes to the resolver of the core as any other name
-  (with `SMSpp_RESOLVE` on, its module is built), and if it cannot be
-  constructed there is no inner `Solver` and `compute()` returns `kError`
+  (with `SMSpp_RESOLVE` on, its module is built), and the exception of
+  `Solver::new_Solver()` for one that is not there goes through, as in
+  `BlockSolverConfig::apply()`, where before there was no inner `Solver`
+  and `compute()` returned `kError`
 
 - `HQPStageSolver` does not solve again the subproblem whose solution is
   the current point, after the check of the warm start or a step taken in

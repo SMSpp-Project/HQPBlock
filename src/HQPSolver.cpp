@@ -24,7 +24,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <exception>
 #include <iomanip>
 #include <memory>
 
@@ -563,8 +562,7 @@ int HQPSolver::level_BSCfg( Index p ) const
 
 /*--------------------------------------------------------------------------*/
 // the first Solver of the BlockSolverConfig of level p, with its
-// ComputeConfig (if any), attached to the Block; nullptr if it cannot be
-// constructed
+// ComputeConfig (if any), attached to the Block; nullptr if there is none
 
 Solver * HQPSolver::new_inner( Index p )
 {
@@ -578,13 +576,7 @@ Solver * HQPSolver::new_inner( Index p )
  if( names.empty() )
   return( nullptr );
  // deleted if anything throws before it is returned
- std::unique_ptr< Solver > s;
- try {
-  s.reset( Solver::new_Solver( names.front() ) );
-  }
- catch( const std::exception & ) {  // not in the build, or it cannot run
-  return( nullptr );
-  }
+ std::unique_ptr< Solver > s( Solver::new_Solver( names.front() ) );
  if( ( ! cfgs.empty() ) && cfgs.front() )
   s->set_ComputeConfig( cfgs.front() );
  s->set_Block( f_Block );
